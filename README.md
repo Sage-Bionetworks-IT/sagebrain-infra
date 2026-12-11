@@ -10,7 +10,7 @@ AWS CDK infrastructure for the Sage Brain project, deploying an Amazon Neptune g
 - **SPARQL API** (`/query`): Async, read-only SPARQL jobs against Neptune over HTTPS (Synapse team-gated)
 - **AI Agent API** (`/ask`): Natural-language query interface powered by Bedrock Strands (the Claude model in `AGENT.bedrock_model_id`) — converts plain-language questions to SPARQL and returns answers with full reasoning trace
 - **API docs** (`/api`): Swagger UI and the OpenAPI contract ([api/openapi.yaml](api/openapi.yaml)), public
-- **Automated Ingestion Pipeline**: Append-only, event-driven loader — an S3 `manifest.ttl` upload triggers EventBridge → Step Functions → Neptune bulk load, one named graph per dated snapshot
+- **Automated Ingestion Pipeline**: Append-only, event-driven loader — an S3 `manifest.ttl` upload triggers EventBridge → Step Functions → Neptune bulk load, one named graph per snapshot (date or release tag)
 - **Query Audit Logging**: All SPARQL queries logged to CloudWatch with source tracking (direct vs. agent)
 
 ## Prerequisites

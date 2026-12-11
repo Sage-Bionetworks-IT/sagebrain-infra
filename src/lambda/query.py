@@ -5,6 +5,7 @@ from decimal import Decimal
 import boto3
 from sagebrain_core import limits  # Lambda layer
 from sagebrain_core.neptune import NeptuneConfig, execute_query
+from sagebrain_core.validation import SERVICE_REJECTED, has_service_keyword
 
 DYNAMODB_TABLE = os.environ["JOB_TABLE_NAME"]
 
@@ -37,6 +38,11 @@ def _execute_job(job: dict):
     if not job.get("user_id"):
         # Retrying can't fix a message with no caller; fail the job instead of the batch.
         _update_job(job_id, status="error", error="Query job message has no 'user_id'")
+        return
+    # Submit's validate_query already rejects SERVICE (spec 004 FR-15); this stops a message
+    # that skipped it before Neptune sees it. A rejection fails the job, not the SQS message.
+    if has_service_keyword(job["query"]):
+        _update_job(job_id, status="error", error=SERVICE_REJECTED)
         return
     _update_job(job_id, status="running")
     try:
