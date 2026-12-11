@@ -3,13 +3,29 @@
 Newest first within each theme. Each entry: the decision → why → where it was made.
 
 ## Data model / ingestion
-- **One named graph per snapshot, append-only** (`urn:sagebrain:{portal}:{date}`); Neptune does no
+- **One named graph per snapshot, append-only** (`urn:sagebrain:{portal}:{tag}`); Neptune does no
   diffs or upserts. Chosen over a full reset + reload (API downtime during loads) and over
   blue/green clusters (cost). Discussed in #12, built in #39 (SKG-149).
-- **Neptune's default graph is the union of all named graphs.** Unscoped SPARQL reads every
-  snapshot at once. "Query the latest snapshot per portal" is the required follow-up, and it is
-  still not built.
-- **Only `{portal}/{date}/data/` is loaded.** The bulk loader parses every object under its prefix
+- **Snapshot tags are a date or a `v…` release, immutable once published (2026-10-15, spec 004,
+  #61).** A correction goes under a new tag; there is no suffix for same-date corrections, so
+  "latest" is simply the last arrival (`released_at`, the execution start time), not a sort of tags.
+  Duplicate S3 deliveries are detected by `object.sequencer`: an identical re-upload has the same
+  etag but is a new PUT.
+- **Queries see only each portal's latest published snapshot (2026-10-15, spec 004).** Neptune's
+  own default graph is the union of every named graph; the query service overrides it on every
+  request with the SPARQL Protocol `default-graph-uri` + `named-graph-uri` lists from the live
+  registry (Neptune honors both and they override `FROM`, though AWS's docs don't say so; spec 004
+  research Q4–Q5). Chosen over rewriting queries (fragile) and over deleting old snapshots (loses
+  history and rollback). Fail closed: empty registry → a sentinel graph, read error → the query
+  fails. Behind `NEPTUNE_API.graph_scoping` per env. `SERVICE` is rejected outright (D-3).
+- **The live registry is the tracking table's `_live` partition (2026-10-15, spec 004).** One item
+  per portal, written by the pipeline's Publish step with a conditional put (absent or older
+  `released_at`), so out-of-order completions can't roll a portal back. Chosen over deleting old
+  graphs for correctness: Neptune stays append-only, and a rollback is a re-upload of the older
+  `manifest.ttl` with no reload. Failed tags are dropped (in batches) only before their own retry.
+  The loader's batched `DELETE`/`ASK` run outside `sagebrain_core`: a write path with no
+  user-facing caller, a standing exception to constitution V.
+- **Only `{portal}/{tag}/data/` is loaded.** The bulk loader parses every object under its prefix
   as Turtle, and `failOnError=TRUE` means one stray README fails the whole snapshot (#42).
 - **`DefaultNamedGraph` was legacy data and was removed (2026-10-08, #60).** The old manual
   loader, `tools/load_kg.py`, didn't set `namedGraphUri`, so what it loaded landed there and silently

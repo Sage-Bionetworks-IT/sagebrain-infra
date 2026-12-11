@@ -45,6 +45,13 @@ neptune_stack = NeptuneStack(
 )
 neptune_stack.add_dependency(network_stack)
 
+# The pipeline's tracking table; its `_live` partition is the registry of each portal's latest
+# published snapshot, which the query service scopes every query to (spec 004). The name is
+# deterministic so the readers' grants need no cross-stack export.
+PIPELINE_STACK_NAME = f"{STACK_NAME_PREFIX}-neptune-pipeline"
+LIVE_REGISTRY_TABLE_NAME = f"{PIPELINE_STACK_NAME}-loads"
+GRAPH_SCOPING = config["NEPTUNE_API"].get("graph_scoping", False)
+
 # Graph Explorer visualization UI (skipped in envs where enabled=false)
 if config.get("NEPTUNE_VIZ", {}).get("enabled", False):
     NeptuneVizStack(
@@ -69,6 +76,8 @@ neptune_api_stack = NeptuneApiStack(
     neptune_cluster_resource_id=neptune_stack.neptune_cluster.attr_cluster_resource_id,
     neptune_security_group=neptune_stack.neptune_security_group,
     query_worker_concurrency=config["NEPTUNE_API"]["query_worker_concurrency"],
+    live_registry_table_name=LIVE_REGISTRY_TABLE_NAME,
+    graph_scoping=GRAPH_SCOPING,
     env=env,
 )
 # Note: No explicit dependency needed as the direct references create implicit dependencies
@@ -82,6 +91,8 @@ neptune_agent_stack = NeptuneAgentStack(
     neptune_cluster_resource_id=neptune_stack.neptune_cluster.attr_cluster_resource_id,
     neptune_security_group=neptune_stack.neptune_security_group,
     bedrock_model_id=config["AGENT"]["bedrock_model_id"],
+    live_registry_table_name=LIVE_REGISTRY_TABLE_NAME,
+    graph_scoping=GRAPH_SCOPING,
     env=env,
 )
 
@@ -106,11 +117,11 @@ if config.get("API_EDGE", {}).get("enabled", False):
     alarm_topic = api_edge_stack.alarm_topic
 
 # Append-only ingestion pipeline: S3 manifest.ttl → EventBridge → Step Functions
-# → Neptune bulk loader (one named graph per dated snapshot).
+# → Neptune bulk loader (one named graph per snapshot).
 if config.get("NEPTUNE_PIPELINE", {}).get("enabled", True):
     NeptunePipelineStack(
         scope=cdk_app,
-        construct_id=f"{STACK_NAME_PREFIX}-neptune-pipeline",
+        construct_id=PIPELINE_STACK_NAME,
         vpc=network_stack.vpc,
         data_bucket=neptune_stack.data_bucket,
         neptune_security_group=neptune_stack.neptune_security_group,

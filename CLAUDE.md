@@ -37,12 +37,12 @@ aws --profile sagebrain sso login       # prod
 
 ## S3 Data Bucket
 
-Each contribution is a dated snapshot per portal, preserving a historical data lake. The
+Each contribution is a snapshot per portal, keyed by a date or a release tag, preserving a historical data lake. The
 ingestion pipeline (below) loads it into its own named graph:
 
 ```
 s3://<NeptuneDataBucketName>/
-  {portal}/YYYY-MM-DD/
+  {portal}/{tag}/   ← tag: YYYY-MM-DD, or a release such as v97
     data/          ← Turtle only; this whole prefix is bulk loaded
     other/         ← optional: anything that is not Turtle
     manifest.ttl   ← written LAST; its arrival triggers the load
@@ -52,22 +52,25 @@ Any principal authenticated to the AWS account can upload to the bucket. Bucket 
 
 ## Automated Ingestion Pipeline: src/neptune_pipeline_stack.py
 
-Data reaches Neptune only through the **append-only pipeline**: a transform pipeline deposits a dated snapshot per portal in S3 and writes
+Data reaches Neptune only through the **append-only pipeline**: a transform pipeline deposits a snapshot per portal in S3 and writes
 `manifest.ttl` **last** as the completion sentinel; its arrival drives a Neptune bulk load
 with no human in the loop.
 
 ### S3 layout it expects
 ```
 s3://<NeptuneDataBucketName>/
-  nf/YYYY-MM-DD/
+  nf/2026-10-14/          ← or reactome/v97/
     data/
       <anything>.ttl      ← full Turtle snapshot files (any names) — THE LOAD PATH
     other/                ← optional: anything that is not Turtle lives outside data/
     manifest.ttl          ← written LAST; its ObjectCreated event triggers the load
 ```
-Generic across portals — any `{portal}/YYYY-MM-DD/manifest.ttl` works. `nf` is the first portal.
+Generic across portals — any `{portal}/{tag}/manifest.ttl` works, where `tag` is `YYYY-MM-DD` or
+`v` + a digit + `[0-9A-Za-z.-]*` (`v97`, `v3.1`, `v1.0.0-rc1`); any other key fails as `BadManifestKey`.
+Portals starting with `_` are reserved. `nf` is the first portal. **Tags are immutable once
+published:** a correction goes under a new tag (the next date, or a new version).
 
-**Only `{portal}/YYYY-MM-DD/data/` is loaded.** Neptune's bulk loader takes a literal S3
+**Only `{portal}/{tag}/data/` is loaded.** Neptune's bulk loader takes a literal S3
 prefix — there is no include/exclude, glob, or extension filter, and it parses *every*
 object under `source` as Turtle. With `failOnError=TRUE`, one non-RDF object fails the
 entire snapshot load rather than being skipped. So the contract for depositors is
@@ -76,28 +79,41 @@ entire snapshot load rather than being skipped. So the contract for depositors i
 ### Flow
 ```
 S3 "Object Created" (EventBridge) → EventBridge Rule (key suffix "manifest.ttl")
-  → Step Functions:  StartLoad → Wait 30s → CheckLoad → Choice
+  → Step Functions:  Prepare → Route
+       ├─ duplicate event / load in progress → Skip (Succeed)
+       ├─ tag already loaded  → Publish → Succeed             (rollback or no-op; no reload)
+       ├─ tag's last load failed → DropBatch (loop) ─┐
+       └─ new tag ───────────────────────────────────┴→ StartLoad → Wait 30s → CheckLoad → Choice
                                                  ├─ IN_PROGRESS → Wait (loop)
-                                                 ├─ LOAD_COMPLETED → RecordSuccess → Succeed
+                                                 ├─ LOAD_COMPLETED → RecordSuccess → Publish → Succeed
                                                  └─ failed → RecordFailure → Fail → Alarm
+     any step after Prepare fails → Abort (row → error) → Fail → Alarm
 ```
-- **Step Functions** (not a polling Lambda) owns the Wait/Check loop, so very large loads
-  aren't bounded by the 15-min Lambda timeout. Each `loader.py` invocation is one fast
-  SigV4-signed HTTP call to Neptune (`start` / `check` / `record` via the `action` field).
+- **Step Functions** (not a polling Lambda) owns the Wait/Check and drop loops, so very large
+  loads aren't bounded by the 15-min Lambda timeout. Each `loader.py` invocation is one
+  SigV4-signed HTTP call to Neptune or one DynamoDB write (`prepare` / `drop` / `start` / `check`
+  / `record` / `publish` / `abort` via the `action` field); the Lambda timeout is 150 s for a drop batch.
+- **Live registry** — `Publish` writes `{portal: "_live", snapshot: <portal>, named_graph,
+  released_at}` into the tracking table, only if absent or older than this arrival. Of a portal's
+  loaded snapshots, the **last to arrive** (`released_at` = execution start time) is live; a failed
+  load is never published. Re-uploading an older tag's `manifest.ttl` rolls the portal back without
+  a reload. Re-uploading a failed tag first deletes its (never-published) graph in
+  `NEPTUNE_PIPELINE.drop_batch_size` batches (dev 100k, prod 300k), then reloads it.
 - **One named graph per snapshot** — each snapshot's `data/` prefix loads into
-  `urn:sagebrain:{portal}:{date}` (via the bulk loader's `parserConfiguration.namedGraphUri`),
+  `urn:sagebrain:{portal}:{tag}` (via the bulk loader's `parserConfiguration.namedGraphUri`),
   so every historical version stays isolated. `manifest.ttl` is the trigger only and is **not**
   loaded (it sits outside the load path) — snapshot lineage lives in the DynamoDB tracking table.
 - Loads target the **writer/cluster endpoint** (bulk loads can't go to the reader).
   `failOnError=TRUE` (append-only surfaces bad data); `queueRequest=TRUE` (queue behind an
   in-flight load).
-- **Idempotent** — the tracking table stores each snapshot's manifest etag. A duplicate S3
-  event (same etag) is skipped; a genuine re-publish of the same date (new etag) reloads.
+- **Idempotent** — the tracking table stores each manifest PUT's S3 `sequencer`. A duplicate S3
+  event (same sequencer) is skipped; any re-upload is a new PUT with a new sequencer, even when its
+  bytes and etag are identical. Each row also records `released_at`, the execution start time.
 - **DynamoDB tracking table** (`app-dev-neptune-pipeline-loads`, PK `portal` / SK `snapshot`)
   is the append-only lineage/audit trail — no TTL. **Each** failed or timed-out execution emails
   `ALARM_EMAIL` once (EventBridge rule → the API's alarm topic) with its error, cause and a console
-  link. The Fail states carry the real error (`cause_path`): the loader's exception for a bad key,
-  or the snapshot plus Neptune's load errors (`record` returns `error`). The rule-DLQ alarm emails too;
+  link. The Fail states carry the real error (`cause_path`): the loader's exception for a bad key
+  or for a step that failed after the claim (`LoadAborted`), or the snapshot plus Neptune's load errors (`record` returns `error`). The rule-DLQ alarm emails too;
   the failed-executions alarm has no action, since an alarm emails once per incident. A descending query gives the latest
   snapshot graph per portal. Every load emits a structured `{"event":"kg_load", ...}` log line.
 
@@ -108,13 +124,19 @@ prefix) — the manifest is purely the completion sentinel. A future Strategy-A 
 parse it for explicit insert/delete file lists.
 
 ### Querying a snapshot
-Neptune's SPARQL **default graph is the union of all named graphs**, so `SELECT ?s ?p ?o`
-returns every snapshot merged. To target one version, scope to its graph:
+Neptune's own SPARQL **default graph is the union of all named graphs**. With
+`NEPTUNE_API.graph_scoping` on (dev; prod in spec 004 Phase 5), `/query` and `/ask` don't see
+that union: `sagebrain_core.execute_query` sends each portal's live graph from the registry as
+**both** `default-graph-uri` and `named-graph-uri` (one alone empties either plain patterns or
+`GRAPH` patterns). Those protocol parameters override `FROM` / `FROM NAMED`, so callers can't
+reach older, failed or unregistered graphs. An empty registry sends `urn:sagebrain:none`
+(matches nothing, never the union); a registry read error fails the query. The list is cached
+60 s (`live_graphs_cache_seconds`) per Lambda instance, and logged as `graphs` in `sparql_query`.
+
+Graph Explorer and the bastion still see every graph. To read one version directly there:
 ```sparql
 SELECT (COUNT(*) AS ?n) WHERE { GRAPH <urn:sagebrain:nf:2026-04-25> { ?s ?p ?o } }
 ```
-**Not yet implemented:** query API / agent defaulting to "latest snapshot per portal" — that
-query-side change is the required follow-up for append-only.
 
 ### Deploy / operate
 ```bash
@@ -126,7 +148,12 @@ aws --profile sagebrain stepfunctions list-executions \
     --query "Stacks[0].Outputs[?OutputKey=='LoadPipelineStateMachineArn'].OutputValue" --output text)
 ```
 Config lives under `NEPTUNE_PIPELINE` in `config/base.yaml` (`enabled`, `graph_uri_template`,
-`parallelism`, `wait_seconds`).
+`parallelism`, `wait_seconds`, `drop_batch_size`). `config/dev.yaml` repeats the whole block
+(shallow merge).
+
+Seed the registry from the tracking table once per env, before turning on query scoping:
+`python tools/backfill_live_registry.py --profile sagebrain-dev --env dev --portal nf --dry-run`
+(then without `--dry-run`). It never overwrites an existing entry.
 
 ## Deployment
 
@@ -162,11 +189,14 @@ below); this stack holds the job table, the queue and the worker.
 
 ### core/sagebrain_core — shared server-side query service
 - `limits.py` — every threshold value; a test asserts it equals `api/openapi.yaml` `x-sagebrain-limits`
-- `validation.py` — `validate_query` / `validate_question` (trim, type, length; contract error strings)
-- `neptune.py` — `execute_query`: SigV4, timeout, `sparql_query` audit log
+- `validation.py` — `validate_query` / `validate_question` (trim, type, length, no `SERVICE`;
+  contract error strings)
+- `neptune.py` — `execute_query`: SigV4, timeout, graph scoping, `sparql_query` audit log
+- `graphs.py` — `live_graphs`: the registry's live graph per portal, cached 60 s (spec 004)
 - `query_service.py` — `run_query` = validate + execute, for in-process callers (the agent)
 - No rate limiting here (spec 001 R-5): API Gateway throttles HTTP callers, each worker's reserved
-  concurrency bounds its own. `POST /query` validates at submit; the worker only executes
+  concurrency bounds its own. `POST /query` validates at submit; the worker only executes, after
+  re-checking `SERVICE` (spec 004 FR-15) for a message that skipped validation
 - Tests: `tests/unit/core/`; `tests/conftest.py` puts `core/` on `sys.path`
 
 ## Agent jobs: src/lambda_agent/ (async job pattern)
@@ -353,7 +383,7 @@ Tests live in `tests/unit/`. Lambda handler tests import from `src/lambda/` via 
 - The API is **POST only** — GET was removed to avoid URL length limits for complex SPARQL queries.
 - **Synapse team-gated auth** — the API requires a valid Synapse PAT/OAuth token and membership in the environment's Synapse team (dev: 273957, prod: 3605470) (`AUTH.synapse_team_id`). The Lambda authorizer validates via Synapse's `/userProfile` + `/team/{id}/member/{userId}/membershipStatus` endpoints; successful results are cached 5 min in the authorizer Lambda's memory (API Gateway caching is off).
 - **S3 bulk loader** is used for all data loading — not SPARQL INSERT batches. Neptune assumes `NeptuneLoadRole` (trusted by `rds.amazonaws.com`) to read from S3.
-- **Date-partitioned S3 layout** (`{portal}/YYYY-MM-DD/data/`) preserves a historical data lake. Each snapshot loads append-only into its own named graph; nothing resets Neptune.
+- **Snapshot-partitioned S3 layout** (`{portal}/{tag}/data/`, tag a date or `v…` release) preserves a historical data lake. Each snapshot loads append-only into its own named graph; nothing resets Neptune.
 - **`/query` and `/ask` are async (submit + poll)** — Neptune SPARQL on the 2.27M-triple graph takes 4–40s; synchronous API Gateway has a hard 29s limit. SQS + DynamoDB decouples HTTP from execution for both `/query` and `/ask`.
 - **Agent calls the shared query service in-process** (`sagebrain_core.run_query`), not `/query` over HTTP. The chokepoint is the library, not the endpoint: the same validation, Neptune timeout and `sparql_query` audit log apply to every caller.
 - **Worker concurrency is capped** — query worker per env (dev 5, prod 10) to protect the single Neptune instance; agent worker capped at 10 concurrent invocations to prevent Bedrock rate-limit errors under burst traffic.

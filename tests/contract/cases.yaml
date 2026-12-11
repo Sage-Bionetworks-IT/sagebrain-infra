@@ -205,6 +205,17 @@ cases:
       status: 400
       body: { error: "'X-Source' exceeds maximum length of 64 characters" }
 
+  - id: query_submit_service_rejected
+    api: query
+    layer: handler
+    request:
+      method: POST
+      path: /query
+      json: { query: "SELECT * WHERE { SERVICE <https://example.org/sparql> { ?s ?p ?o } }" }
+    expect:
+      status: 400
+      body: { error: "SERVICE (federated query) is not permitted" }
+
   - id: query_submit_body_too_large
     api: query
     layer: handler

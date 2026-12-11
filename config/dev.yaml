@@ -12,9 +12,19 @@ NEPTUNE:
 
 NEPTUNE_API:
   query_worker_concurrency: 5  # dev's Neptune maxes at 4 NCU (prod: 10, from base.yaml)
+  graph_scoping: true  # spec 004 Phase 4; prod turns it on in Phase 5
 
 API_EDGE:
   enabled: true
+
+# The whole block, not just drop_batch_size: the config merge is shallow, so this replaces
+# base.yaml's NEPTUNE_PIPELINE.
+NEPTUNE_PIPELINE:
+  enabled: true
+  graph_uri_template: "urn:sagebrain:{portal}:{tag}"
+  parallelism: "HIGH"
+  wait_seconds: 30
+  drop_batch_size: 100000  # dev's Neptune maxes at 4 NCU (prod 300000, from base.yaml)
 
 NEPTUNE_VIZ:
   enabled: true
