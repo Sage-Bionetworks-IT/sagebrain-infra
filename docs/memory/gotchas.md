@@ -19,6 +19,11 @@ Symptom → cause → fix. Add one when something cost you more than 15 minutes.
   with no changes doesn't update the status. Check `cdk diff` before assuming it's broken:
   `app-dev-monitoring` has shown it since the 2026-09-04 cost-anomaly attempt (#55, reverted in
   #57) with no differences from the code.
+- **Deleting a resource another stack references fails the deploy** ("Cannot delete export … as it
+  is in use by …"). CDK turns every cross-stack reference into an auto-generated export, and
+  CloudFormation updates the producer first. Two deploys: drop the reference and keep the export
+  with `producer.export_value(...)`, then delete both. Find importers with
+  `aws cloudformation list-imports --export-name <name>` (spec 001 T126, T502).
 - **Strands prints the streamed answer to stdout by default**, glued onto the next log line, so
   JSON log events stop parsing in Insights. Pass `callback_handler=None` to `Agent`.
 - **An unknown API Gateway route returns 403 `IncompleteSignatureException` when the request has a
@@ -51,6 +56,15 @@ Symptom → cause → fix. Add one when something cost you more than 15 minutes.
   shallowly (`{**base, **env}`), so `API_EDGE: {enabled: true}` in `dev.yaml` drops every other
   `API_EDGE` key from `base.yaml`. Put shared settings under their own top-level key
   (`API_EDGE_ALARMS`), or repeat them in the env file.
+- **A `cw.Alarm` without `add_alarm_action` notifies nobody.** The job DLQ and pipeline alarms
+  had none until 2026-10-16; prod's query DLQ alarm had sat in `ALARM` since 2026-09-16 unseen.
+  Actions fire only on a transition into `ALARM`, so wiring one to an alarm already in `ALARM`
+  sends nothing until it clears and fires again. That also makes an alarm one email per
+  incident: failures while it's in `ALARM` stay silent. For one email per failure, use an
+  EventBridge rule on the event (the pipeline's `PipelineFailureEmailRule`).
+- **An SNS topic-policy grant to `events.amazonaws.com` has no source condition**, so any
+  account's rule could publish, and the new policy replaces SNS's default one. Use
+  `targets.SnsTopic(..., authorize_using_role=True)` instead.
 - **A CDK metric with a `label` makes an alarm use the `Metrics` (math) form**, with no top-level
   `MetricName`. Label the dashboard copy (`metric.with_(label=…)`), not the alarm's metric.
 - **An API Gateway REST throttle is not a strict token bucket.** 300 concurrent `POST /query` (273

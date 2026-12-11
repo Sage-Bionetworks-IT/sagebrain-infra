@@ -1,5 +1,6 @@
 import aws_cdk as cdk
 from aws_cdk import aws_cloudwatch as cw
+from aws_cdk import aws_cloudwatch_actions as cw_actions
 from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_ec2 as ec2
 from aws_cdk import aws_events as events
@@ -8,6 +9,7 @@ from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
+from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sqs as sqs
 from aws_cdk import aws_stepfunctions as sfn
 from aws_cdk import aws_stepfunctions_tasks as tasks
@@ -72,6 +74,8 @@ class NeptunePipelineStack(cdk.Stack):
         neptune_cluster_resource_id: str,
         neptune_load_role_arn: str,
         pipeline_config: dict,
+        # Alarms email this topic (the unified API's, src/api_edge_monitoring.py); None: no action
+        alarm_topic: sns.ITopic | None = None,
         **kwargs,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -257,14 +261,27 @@ class NeptunePipelineStack(cdk.Stack):
             "$.abort",
         )
 
-        # Malformed key or unrecoverable Lambda error before a row is claimed.
+        # Malformed key or unrecoverable Lambda error before a row is claimed. The catch
+        # puts the Lambda's error at $.error, so the execution fails with the real message.
         bad_input = sfn.Fail(
-            self, "BadManifestKey", cause="Could not prepare load for manifest event"
+            self,
+            "BadManifestKey",
+            error_path=sfn.JsonPath.string_at("$.error.Error"),
+            cause_path=sfn.JsonPath.string_at("$.error.Cause"),
         )
+        # A step failed after the snapshot was claimed; Abort keeps the catch's $.error.
         aborted = sfn.Fail(
             self,
             "LoadAborted",
-            cause="A pipeline step failed after the snapshot was claimed",
+            error_path=sfn.JsonPath.string_at("$.error.Error"),
+            cause_path=sfn.JsonPath.string_at("$.error.Cause"),
+        )
+        # Prepare returned a route the Choice doesn't know (a loader bug): no $.error here.
+        unknown_route = sfn.Fail(
+            self,
+            "UnknownRoute",
+            error="UnknownRoute",
+            cause="Prepare returned a route the state machine does not handle",
         )
         skipped = sfn.Succeed(
             self, "LoadSkipped", comment="Duplicate event or load already in progress"
@@ -288,7 +305,7 @@ class NeptunePipelineStack(cdk.Stack):
             )
 
         retry(prepare)
-        prepare.add_catch(bad_input, errors=["States.ALL"])
+        prepare.add_catch(bad_input, errors=["States.ALL"], result_path="$.error")
         retry(start_load)
         retry(check_load, http=True, interval=5, attempts=4)
         retry(drop_batch, http=True, interval=10)
@@ -311,7 +328,13 @@ class NeptunePipelineStack(cdk.Stack):
         publish.next(published)
         record_success.next(publish)
         record_failure.next(
-            sfn.Fail(self, "LoadFailed", cause="Neptune bulk load did not complete")
+            # The cause is the snapshot plus Neptune's load errors; the failure email shows it
+            sfn.Fail(
+                self,
+                "LoadFailed",
+                error="LoadFailed",
+                cause_path=sfn.JsonPath.string_at("$.record.error"),
+            )
         )
 
         load_complete = (
@@ -349,7 +372,7 @@ class NeptunePipelineStack(cdk.Stack):
             .when(route_is("publish"), publish)
             .when(route_is("drop"), drop_batch)
             .when(route_is("load"), start_load)
-            .otherwise(bad_input)
+            .otherwise(unknown_route)
         )
 
         sm_log_group = logs.LogGroup(
@@ -400,6 +423,8 @@ class NeptunePipelineStack(cdk.Stack):
         # -------------------
         # Alarms
         # -------------------
+        # No email action: the rule below emails each failure, where an alarm would send one
+        # email per incident (it stays in ALARM while later failures happen)
         cw.Alarm(
             self,
             "PipelineExecutionsFailedAlarm",
@@ -410,7 +435,7 @@ class NeptunePipelineStack(cdk.Stack):
             treat_missing_data=cw.TreatMissingData.NOT_BREACHING,
             alarm_description="A Neptune load pipeline execution failed",
         )
-        cw.Alarm(
+        rule_dlq_alarm = cw.Alarm(
             self,
             "PipelineRuleDLQAlarm",
             metric=self.rule_dlq.metric_approximate_number_of_messages_visible(
@@ -422,6 +447,9 @@ class NeptunePipelineStack(cdk.Stack):
             treat_missing_data=cw.TreatMissingData.NOT_BREACHING,
             alarm_description="EventBridge failed to start a load pipeline execution",
         )
+        if alarm_topic:
+            rule_dlq_alarm.add_alarm_action(cw_actions.SnsAction(alarm_topic))
+            self._email_each_failure(alarm_topic)
 
         # -------------------
         # Outputs
@@ -437,4 +465,39 @@ class NeptunePipelineStack(cdk.Stack):
             "LoadTrackingTableName",
             value=self.load_table.table_name,
             description="DynamoDB table tracking per-snapshot load status / lineage",
+        )
+
+    def _email_each_failure(self, topic: sns.ITopic):
+        """One email per failed or timed-out execution, with its error and a console link."""
+        detail = events.EventField.from_path
+        console = (
+            f"https://{self.region}.console.aws.amazon.com/states/home?region={self.region}"
+            "#/v2/executions/details/"
+        )
+        events.Rule(
+            self,
+            "PipelineFailureEmailRule",
+            description="Email ALARM_EMAIL for each failed Neptune load pipeline execution",
+            event_pattern=events.EventPattern(
+                source=["aws.states"],
+                detail_type=["Step Functions Execution Status Change"],
+                detail={
+                    "status": ["FAILED", "TIMED_OUT"],
+                    "stateMachineArn": [self.state_machine.state_machine_arn],
+                },
+            ),
+            targets=[
+                targets.SnsTopic(
+                    topic,
+                    # Publish with the rule's own role: a topic-policy grant to EventBridge
+                    # has no source condition and would replace SNS's default policy
+                    authorize_using_role=True,
+                    message=events.RuleTargetInput.from_multiline_text(
+                        f"Neptune load pipeline execution {detail('$.detail.status')}\n"
+                        f"Error: {detail('$.detail.error')}\n"
+                        f"Cause: {detail('$.detail.cause')}\n"
+                        f"Execution: {console}{detail('$.detail.executionArn')}"
+                    ),
+                )
+            ],
         )
