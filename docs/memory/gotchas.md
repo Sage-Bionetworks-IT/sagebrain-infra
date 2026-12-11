@@ -43,6 +43,17 @@ Symptom → cause → fix. Add one when something cost you more than 15 minutes.
   Prepare marks the row `error` (Abort), but an execution that's stopped by hand or times out
   (12 h) leaves it `in_progress`. Check no load is running for it, set the row's `status` to
   `error` in `app-{env}-neptune-pipeline-loads`, and re-upload the manifest.
+  **First ask Neptune about the row's `load_id`** (invoke the loader with
+  `{"action":"check","load_id":…}`): the load keeps running after its execution gives up. Prod
+  `nf/2026-09-28` sat `in_progress` from 2026-09-28 (the old CheckLoad timed out after 40 min,
+  before Abort existed) although its load finished at 58 min; on 2026-12-10 the row was set
+  `complete` from that status instead of dropping and reloading 27M triples.
+- **A load's `totalRecords` can undercount after internal retries.** That `nf/2026-09-28` load
+  reported 26.6M records (`retryNumber` 9) but its graph holds 27.4M triples, in line with its S3
+  size against `09-24`'s. Compare graph counts (`bastion.sh graphs`), not `totalRecords`.
+- **`SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } }` reads every triple** to deduplicate: on
+  dev it pinned FreeableMemory at 0 for ~5 minutes (2026-12-10), failing other queries and filling
+  the job DLQ. Without `DISTINCT`, `LIMIT` stops early; for an inventory use `bastion.sh graphs`.
 - **`default-graph-uri` / `named-graph-uri` work on Neptune but must be sent together** (spec 004
   research Q4). Only `default-graph-uri` → `GRAPH ?g` patterns match nothing; only
   `named-graph-uri` → plain patterns match nothing. Repeated values merge. They override `FROM`.

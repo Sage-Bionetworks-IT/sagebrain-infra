@@ -26,7 +26,8 @@ Ordered, test-first. Phases are the ones in [plan.md](plan.md); each is independ
 - [x] T306 Stack: loader timeout 150 s, `ReadDataViaQuery` + `DeleteDataViaQuery` on the cluster,
   `DROP_BATCH_SIZE` from `NEPTUNE_PIPELINE.drop_batch_size` (dev 100000, prod 300000)
 - [x] T307 `tools/backfill_live_registry.py` (`--dry-run`, `--portal`, idempotent) with unit tests
-- [ ] T308 Operator: run the dev backfill after deploy (`--portal nf`; leave `test` unregistered)
+- [x] T308 Operator: run the dev backfill after deploy (`--portal nf`; leave `test` unregistered).
+  Done 2026-12-10: `_live/nf` → `nf:2026-07-28`
 
 ## Phase 4 — scoping in dev
 - [x] T401 Contract first: `/query` and `/ask` descriptions, the `SERVICE` 400 example,
@@ -44,9 +45,15 @@ Ordered, test-first. Phases are the ones in [plan.md](plan.md); each is independ
 - [x] T406 Stacks: query and agent workers get `dynamodb:Query` on the pipeline table, limited to the
   `_live` partition, and `LOAD_TABLE_NAME` / `GRAPH_SCOPING`; `NEPTUNE_API.graph_scoping` on in dev
 - [x] T407 Agent system prompt (FR-17); test that a `SERVICE` query becomes a `tool_result` error step
-- [ ] T408 Operator: on dev, check the success criteria in [spec.md](spec.md)
+- [x] T408 Operator: on dev, check the success criteria in [spec.md](spec.md). Done 2026-12-10;
+  the release-tag and broken-snapshot checks used a throwaway portal `t408` (`v97`, then `v98`
+  broken, fixed and re-uploaded through DropBatch), whose registry entry was removed afterwards,
+  so a real `reactome/v97` is still free. Rollback and roll-forward of `nf` ran without a load
 
 ## Phase 5 — prod
-- [ ] T501 Operator: compare the prod tracking table with `bastion.sh sagebrain graphs`, then run the
-  prod backfill
-- [ ] T502 `graph_scoping: true` in `config/prod.yaml`
+- [x] T501 Operator: compare the prod tracking table with `bastion.sh sagebrain graphs`, then run the
+  prod backfill. Done 2026-12-10: 9 graphs for 9 rows. `nf/2026-09-28` was stuck `in_progress`
+  although Neptune reports `LOAD_COMPLETED` (see gotchas), so its row was set `complete` first.
+  Live: `als:2026-09-15`, `cckp:2026-09-29`, `nf:2026-09-28`, `opentargets:2026-09-24`,
+  `reactome:2026-09-22`
+- [x] T502 `graph_scoping: true` in `config/prod.yaml`
