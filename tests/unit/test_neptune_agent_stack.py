@@ -333,7 +333,7 @@ def test_worker_env_has_registry_and_scoping_flag(template):
     )
 
 
-@pytest.mark.parametrize("env_name, expected", [("dev", True), ("prod", False)])
+@pytest.mark.parametrize("env_name, expected", [("dev", True), ("prod", True)])
 def test_graph_scoping_per_env(env_name, expected):
-    """Phase 4 turns scoping on in dev; prod follows after its registry is seeded (Phase 5)."""
+    """Spec 004: on in dev (Phase 4) and prod (Phase 5, after its registry was seeded)."""
     assert load_context_config(env_name)["NEPTUNE_API"].get("graph_scoping") is expected

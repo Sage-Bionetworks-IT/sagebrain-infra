@@ -137,8 +137,8 @@ Each deviation gets a test that records the old behaviour (constitution II). D-3
 - Unit tests for every FR above pass; `cdk synth` and contract lint pass.
 - On dev with `graph_scoping` on, via the unified API:
   - `SELECT ?g WHERE { GRAPH ?g { ?s ?p ?o } } LIMIT 5` returns only `urn:sagebrain:nf:2026-07-28`.
-  - `ASK { GRAPH <urn:sagebrain:nf:2026-07-14> { ?s ?p ?o } }` is `false`, and `FROM <…:2026-07-14>`
-    is empty.
+  - `ASK { GRAPH <urn:sagebrain:nf:2026-07-14> { ?s ?p ?o } }` is `false`, and `FROM` / `FROM NAMED
+    <…:2026-07-14>` still answer from the live graph only (the protocol lists override them, Q4).
   - A `SERVICE` query returns 400.
   - `reactome/v97` loads and is visible within 60 s.
   - A broken snapshot (non-Turtle in `data/`) alarms and is never visible; fixed and re-uploaded,

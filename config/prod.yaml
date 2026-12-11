@@ -12,6 +12,12 @@ NEPTUNE:
 
 # Graph Explorer is dev-only (SKG-230): prod keeps config/base.yaml's NEPTUNE_VIZ.enabled: false.
 
+# Restates base.yaml's NEPTUNE_API: config merges are shallow, so this block replaces it.
+NEPTUNE_API:
+  query_worker_concurrency: 10
+  # Spec 004 Phase 5 (T502): scoped to each portal's live graph; registry seeded by T501
+  graph_scoping: true
+
 API_EDGE:
   enabled: true
 
