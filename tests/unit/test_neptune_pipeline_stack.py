@@ -4,6 +4,7 @@ import aws_cdk as cdk
 import pytest
 from aws_cdk import aws_ec2 as ec2
 from aws_cdk import aws_s3 as s3
+from aws_cdk import aws_sns as sns
 from aws_cdk.assertions import Match, Template
 
 from src.neptune_pipeline_stack import NeptunePipelineStack
@@ -39,6 +40,7 @@ def template():
             "wait_seconds": 30,
             "drop_batch_size": DROP_BATCH_SIZE,
         },
+        alarm_topic=sns.Topic(base, "AlarmTopic"),
     )
     return Template.from_stack(stack)
 
@@ -234,7 +236,11 @@ def test_execution_starts_at_prepare_and_routes_each_case(template):
     states = _states(template)
     assert json.loads(_state_machine_definition(template))["StartAt"] == "Prepare"
     assert states["Prepare"]["Next"] == "Route"
-    assert states["Prepare"]["Catch"][0]["Next"] == "BadManifestKey"
+    (catch,) = states["Prepare"]["Catch"]
+    assert catch["Next"] == "BadManifestKey"
+    # The failure email shows the loader's own error (#100)
+    assert catch["ResultPath"] == "$.error"
+    assert states["BadManifestKey"]["CausePath"] == "$.error.Cause"
     routes = {c["StringEquals"]: c["Next"] for c in states["Route"]["Choices"]}
     assert routes == {
         "skip": "LoadSkipped",
@@ -242,7 +248,9 @@ def test_execution_starts_at_prepare_and_routes_each_case(template):
         "drop": "DropBatch",  # FR-8
         "load": "StartLoad",
     }
-    assert states["Route"]["Default"] == "BadManifestKey"
+    # An unknown route has no $.error to report, so it gets its own Fail state
+    assert states["Route"]["Default"] == "UnknownRoute"
+    assert states["UnknownRoute"]["Type"] == "Fail"
 
 
 def test_drop_loops_until_the_graph_is_empty_then_loads(template):
@@ -289,6 +297,9 @@ def test_failures_after_the_claim_mark_the_row_error(template):
     assert states["Abort"]["Parameters"]["action"] == "abort"
     assert states["Abort"]["Next"] == "LoadAborted"
     assert states["LoadAborted"]["Type"] == "Fail"
+    # The error that triggered Abort is the execution's error, so the email shows it
+    assert states["LoadAborted"]["ErrorPath"] == "$.error.Error"
+    assert states["LoadAborted"]["CausePath"] == "$.error.Cause"
 
 
 def test_eventbridge_rule_matches_manifest_suffix(template):
@@ -327,6 +338,55 @@ def test_rule_dlq_created(template):
 
 def test_alarms_created(template):
     template.resource_count_is("AWS::CloudWatch::Alarm", 2)
+
+
+def _alarm(template, construct_id):
+    (props,) = (
+        a["Properties"]
+        for k, a in template.find_resources("AWS::CloudWatch::Alarm").items()
+        if k.startswith(construct_id)
+    )
+    return props
+
+
+def test_rule_dlq_alarm_emails_the_alarm_topic(template):
+    actions = _alarm(template, "PipelineRuleDLQAlarm")["AlarmActions"]
+    assert len(actions) == 1 and "AlarmTopic" in str(actions[0])
+
+
+def test_failed_executions_alarm_sends_no_email(template):
+    # Each failure emails once through the rule below; an alarm action would group them
+    assert "AlarmActions" not in _alarm(template, "PipelineExecutionsFailedAlarm")
+
+
+def _failure_rule(template):
+    (rule,) = (
+        r["Properties"]
+        for r in template.find_resources("AWS::Events::Rule").values()
+        if r["Properties"]["EventPattern"].get("source") == ["aws.states"]
+    )
+    return rule
+
+
+def test_each_failed_execution_emails_the_alarm_topic(template):
+    rule = _failure_rule(template)
+    pattern = rule["EventPattern"]
+    assert pattern["detail-type"] == ["Step Functions Execution Status Change"]
+    assert pattern["detail"]["status"] == ["FAILED", "TIMED_OUT"]
+    assert "LoadPipeline" in str(pattern["detail"]["stateMachineArn"])
+    (target,) = rule["Targets"]
+    assert "AlarmTopic" in str(target["Arn"])
+    # A role, not a topic policy: the topic keeps SNS's default policy
+    assert "RoleArn" in target
+    paths = set(target["InputTransformer"]["InputPathsMap"].values())
+    assert {"$.detail.error", "$.detail.cause", "$.detail.executionArn"} <= paths
+
+
+def test_fail_states_carry_the_real_error(template):
+    (sm,) = template.find_resources("AWS::StepFunctions::StateMachine").values()
+    definition = json.dumps(sm["Properties"]["DefinitionString"])
+    for path in ("$.error.Cause", "$.record.error"):
+        assert path in definition
 
 
 def test_outputs_exist(template):

@@ -31,7 +31,7 @@ Ordered, test-first. Phases are the ones in [plan.md](plan.md); each is independ
 ## Phase 4 — scoping in dev
 - [x] T401 Contract first: `/query` and `/ask` descriptions, the `SERVICE` 400 example,
   `x-sagebrain-limits.live_graphs_cache_seconds: 60`; a `SERVICE` vector in
-  `tests/contract/cases.yaml` with a `legacy:` entry (D-3)
+  `tests/contract/cases.yaml` (D-3; its `legacy:` entry went when spec 001 T503 removed them)
 - [x] T402 Test: `validate_query` rejects `SERVICE` outside comments, strings and IRIs (FR-15) →
   `validation.py`
 - [x] T403 Test: `live_graphs()` reads `_live`, caches for `live_graphs_cache_seconds`, returns the
@@ -39,7 +39,8 @@ Ordered, test-first. Phases are the ones in [plan.md](plan.md); each is independ
 - [x] T404 Test: with scoping on, `execute_query` sends each graph as both `default-graph-uri` and
   `named-graph-uri` and logs `graphs`; off, the request and log are unchanged (FR-11, FR-16, D-8)
 - [x] T405 The query worker rejects `SERVICE` in messages from the old submit Lambda, which
-  doesn't use `validate_query`
+  doesn't use `validate_query`. That Lambda is gone (spec 001 T503); the check stays for any
+  message that skipped submit's validation
 - [x] T406 Stacks: query and agent workers get `dynamodb:Query` on the pipeline table, limited to the
   `_live` partition, and `LOAD_TABLE_NAME` / `GRAPH_SCOPING`; `NEPTUNE_API.graph_scoping` on in dev
 - [x] T407 Agent system prompt (FR-17); test that a `SERVICE` query becomes a `tool_result` error step
