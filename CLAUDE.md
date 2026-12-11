@@ -125,7 +125,7 @@ parse it for explicit insert/delete file lists.
 
 ### Querying a snapshot
 Neptune's own SPARQL **default graph is the union of all named graphs**. With
-`NEPTUNE_API.graph_scoping` on (dev; prod in spec 004 Phase 5), `/query` and `/ask` don't see
+`NEPTUNE_API.graph_scoping` on (dev and prod), `/query` and `/ask` don't see
 that union: `sagebrain_core.execute_query` sends each portal's live graph from the registry as
 **both** `default-graph-uri` and `named-graph-uri` (one alone empties either plain patterns or
 `GRAPH` patterns). Those protocol parameters override `FROM` / `FROM NAMED`, so callers can't
