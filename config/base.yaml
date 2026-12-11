@@ -24,7 +24,7 @@ NEPTUNE_API:
   query_worker_concurrency: 10
 
 # The unified API (spec 001): one REST API for /query, /ask and /api docs, stack app-{env}-api.
-# Runs alongside the two old APIs until cutover; enable per env.
+# The only API since spec 001 Phase 5: an env with it off serves no /query or /ask.
 API_EDGE:
   enabled: false
 
@@ -53,8 +53,8 @@ NEPTUNE_PIPELINE:
   parallelism: "HIGH"
   wait_seconds: 30
 
-# Graph Explorer visualization UI (open-source). Disabled by default; enable
-# per-env and list the source IP/CIDRs allowed to reach the ALB.
+# Graph Explorer visualization UI (open-source). Disabled by default; dev enables it and
+# lists the source IP/CIDRs allowed to reach the ALB. Dev-only: off in prod (SKG-230).
 NEPTUNE_VIZ:
   enabled: false
   allowed_cidrs: []
