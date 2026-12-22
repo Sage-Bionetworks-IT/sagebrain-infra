@@ -9,6 +9,7 @@ from decimal import Decimal
 import boto3
 from sagebrain_core.query_service import run_query
 from sagebrain_core.errors import QueryRejected
+from sagebrain_core.failures import classify
 from strands import Agent, tool
 from strands.models.bedrock import BedrockModel
 
@@ -18,6 +19,12 @@ REGION = os.environ.get("AWS_REGION", "us-east-1")
 DYNAMODB_TABLE = os.environ["JOB_TABLE_NAME"]
 
 UNKNOWN_SOURCE_IP = "unknown"
+
+
+def _job_error(job_id: str) -> str:
+    """The job's error as callers see it; the exception itself is only logged (#111)."""
+    return f"Sage Brain could not answer this question (job {job_id})."
+
 
 # After stripping PREFIX declarations, the query must begin with SELECT.
 _PREFIX_STRIP_RE = re.compile(
@@ -102,8 +109,24 @@ def _query_neptune(job: _Job, sparql: str) -> str:
         job.record({"type": "tool_result", "tool": "query_neptune", "error": e.message})
         return f"Error: {e.message}"
     except Exception as e:
-        job.record({"type": "tool_result", "tool": "query_neptune", "error": str(e)})
-        raise RuntimeError(f"SPARQL query failed: {e}") from e
+        # Steps are shown to callers, so they get the safe message, never str(e) (#111).
+        f = classify(e, job.job_id)
+        job.record({"type": "tool_result", "tool": "query_neptune", "error": f.message})
+        print(
+            json.dumps(
+                {
+                    "event": "agent_query_failed",
+                    "job_id": job.job_id,
+                    "error_code": f.code,
+                    "final": f.final,
+                    "error": str(e),
+                }
+            )
+        )
+        if f.final:
+            # A timeout or malformed query is the model's to narrow, like a rejection.
+            return f"Error: {f.message}"
+        raise RuntimeError(f"SPARQL query failed ({f.code})") from e
 
     job.record(
         {"type": "tool_result", "tool": "query_neptune", "preview": result.text[:500]}
@@ -214,7 +237,7 @@ def _update_job(job_id: str, **fields):
 def _invoke_agent_with_retry(agent, question: str, job: _Job):
     """
     Call the Strands agent, retrying on transient Bedrock capacity errors.
-    Wait 30s between attempts; 2 retries fit within the 300s Lambda budget.
+    Wait 30s between attempts; 2 retries fit within the 600s Lambda budget.
     """
     MAX_ATTEMPTS = 3
     RETRY_WAIT = 30
@@ -300,7 +323,7 @@ def _process_job(job: _Job, question: str):
     except Exception as e:
         duration = (time.time() - start) * 1000
         # TODO: steps written on error path can also exceed 400KB if the agent ran many iterations.
-        _update_job(job_id, status="error", error=str(e), steps=job.steps)
+        _update_job(job_id, status="error", error=_job_error(job_id), steps=job.steps)
         print(
             json.dumps(
                 {

@@ -147,6 +147,7 @@ monitoring_stack = MonitoringStack(
     agent_job_table=neptune_agent_stack.job_table,
     neptune_cluster_id=neptune_stack.neptune_cluster.ref,
     alarm_topic=alarm_topic,
+    alarm_thresholds=config["MONITORING_ALARMS"],
     env=env,
 )
 
