@@ -16,6 +16,7 @@ import requests
 
 from sagebrain_core import limits
 from sagebrain_core.errors import QueryRejected
+from sagebrain_core.failures import TIMEOUT_MESSAGE
 from sagebrain_core.neptune import NeptuneResult
 
 AGENT_PY = Path(__file__).parents[2] / "src" / "lambda_agent" / "agent.py"
@@ -222,7 +223,50 @@ def test_non_select_is_rejected_before_run_query(agent, monkeypatch):
     assert job["steps"] == []
 
 
-def test_neptune_failure_is_an_error_step_and_raises_to_the_model(agent, monkeypatch):
+HOSTNAME = "neptunedbcluster-x.cluster-ro-y.us-east-1.neptune.amazonaws.com"
+
+
+def test_neptune_timeout_is_an_error_step_the_model_can_narrow(
+    agent, monkeypatch, capsys
+):
+    """#111/#113: a timeout goes back to the model safely, and the job carries on."""
+    returned = []
+    _use_agent(
+        agent,
+        monkeypatch,
+        lambda tools: returned.append(tools["query_neptune"](SELECT)) or "answer",
+    )
+    monkeypatch.setattr(
+        agent,
+        "run_query",
+        MagicMock(
+            side_effect=requests.exceptions.ReadTimeout(
+                f"HTTPSConnectionPool(host='{HOSTNAME}', port=8182): Read timed out."
+            )
+        ),
+    )
+
+    job = _run(agent, NEW_MESSAGE)  # no raise
+
+    assert returned == [f"Error: {TIMEOUT_MESSAGE}"]
+    assert job["steps"][-1] == {
+        "type": "tool_result",
+        "tool": "query_neptune",
+        "error": TIMEOUT_MESSAGE,
+    }
+    assert HOSTNAME not in json.dumps(job)
+    assert job["status"] == "complete"
+    # Operators still get the full exception.
+    (failed,) = [
+        json.loads(line)
+        for line in capsys.readouterr().out.splitlines()
+        if '"agent_query_failed"' in line
+    ]
+    assert failed["error_code"] == "ReadTimeout" and failed["final"] is True
+    assert HOSTNAME in failed["error"]
+
+
+def test_transient_neptune_failure_raises_without_the_raw_text(agent, monkeypatch):
     raised = []
 
     def script(tools):
@@ -234,17 +278,47 @@ def test_neptune_failure_is_an_error_step_and_raises_to_the_model(agent, monkeyp
 
     _use_agent(agent, monkeypatch, script)
     monkeypatch.setattr(
-        agent, "run_query", MagicMock(side_effect=requests.Timeout("read timed out"))
+        agent,
+        "run_query",
+        MagicMock(
+            side_effect=requests.exceptions.ConnectionError(f"cannot reach {HOSTNAME}")
+        ),
     )
 
     job = _run(agent, NEW_MESSAGE)
 
-    assert raised == ["SPARQL query failed: read timed out"]
+    assert raised == ["SPARQL query failed (ConnectionError)"]
     assert job["steps"][-1] == {
         "type": "tool_result",
         "tool": "query_neptune",
-        "error": "read timed out",
+        "error": "Sage Brain could not run this query (job agent-job-1).",
     }
+    assert HOSTNAME not in json.dumps(job)
+
+
+def test_job_failure_stores_a_safe_error_and_logs_the_exception(
+    agent, monkeypatch, capsys
+):
+    def script(tools):
+        raise RuntimeError(f"boom from {HOSTNAME}")
+
+    _use_agent(agent, monkeypatch, script)
+
+    with pytest.raises(RuntimeError):  # still re-raised for SQS
+        _run(agent, NEW_MESSAGE)
+
+    job = agent.jobs["agent-job-1"]
+    assert job["status"] == "error"
+    assert (
+        job["error"] == "Sage Brain could not answer this question (job agent-job-1)."
+    )
+    events = [
+        json.loads(line)
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("{")
+    ]
+    (event,) = [e for e in events if e["event"] == "agent_invocation"]
+    assert event["error"] == f"boom from {HOSTNAME}"
 
 
 # ---------------------------------------------------------------------------

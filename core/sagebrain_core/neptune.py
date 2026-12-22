@@ -12,6 +12,7 @@ from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 
 from . import limits
+from .failures import neptune_error
 from .graphs import live_graphs
 
 DEFAULT_CONTENT_TYPE = "application/sparql-results+json"
@@ -54,9 +55,13 @@ def _log_query(
     duration_ms,
     graphs=None,
     scoped=False,
+    error_code=None,
 ):
     # `graphs` (spec 004 D-8) only when scoping is on; null if the registry couldn't be read.
     extra = {"graphs": graphs} if scoped else {}
+    # Neptune's error code (or the exception class) on a failure, so the cause stays in the log.
+    if error_code:
+        extra["error_code"] = error_code
     print(
         json.dumps(
             {
@@ -107,7 +112,7 @@ def execute_query(
     url = f"https://{config.endpoint}:8182/sparql"
     graphs = None
 
-    def log(status_code):
+    def log(status_code, error_code=None):
         duration_ms = (time.time() - start) * 1000
         _log_query(
             job_id,
@@ -120,15 +125,16 @@ def execute_query(
             duration_ms,
             graphs=graphs,
             scoped=config.graph_scoping,
+            error_code=error_code,
         )
         return duration_ms
 
     if config.graph_scoping:
         try:
             graphs = live_graphs(config.registry_table)
-        except Exception:
+        except Exception as e:
             # Fail closed: no registry, no query (FR-13).
-            log(500)
+            log(500, type(e).__name__)
             raise
     body = _form(query, graphs)
     headers = {
@@ -146,14 +152,15 @@ def execute_query(
             url,
             data=body,
             headers=dict(aws_request.headers),
-            timeout=limits.NEPTUNE_QUERY_TIMEOUT_SECONDS,
+            timeout=limits.NEPTUNE_CLIENT_TIMEOUT_SECONDS,
         )
         response.raise_for_status()
     except requests.exceptions.HTTPError:
-        log(response.status_code)
+        code, _ = neptune_error(response)
+        log(response.status_code, code or f"HTTP {response.status_code}")
         raise
-    except Exception:
-        log(500)
+    except Exception as e:
+        log(500, type(e).__name__)
         raise
 
     duration_ms = log(200)

@@ -60,14 +60,29 @@ Symptom → cause → fix. Add one when something cost you more than 15 minutes.
 - **`SERVICE` can exhaust Neptune's memory.** A self-`SERVICE` to the cluster's own endpoint (not
   SigV4-signed, so it fails after ~43 s) pinned dev's FreeableMemory at 0 for ~7 minutes, during
   which every query fast-failed with `MemoryLimitExceededException`. `validate_query` rejects it.
-- **A 500 from the query worker hides Neptune's reason**: the body (e.g.
-  `MemoryLimitExceededException`) is only visible from the bastion's raw `curl`.
+- **`TimeLimitExceededException` arrives as HTTP 500**, with the reason only in the JSON body
+  (`{"code":"TimeLimitExceededException", ...}`). Classify Neptune errors by `code`, not status
+  (`sagebrain_core/failures.py`, #113); `sparql_query` logs it as `error_code`.
+- **A few heavy queries exhaust prod's memory at 16 NCU, and it comes back minutes later.**
+  2026-12-16: 4 concurrent heavy `/query` jobs (each run twice) held prod at its 16 NCU max for
+  15 min, FreeableMemory hit 0 twice and two in-flight queries got 503 at the same instant; the
+  engine didn't restart. Timed alone (2026-12-22), one heavy query pins 16 NCU and nearly empties
+  memory, which Neptune frees only 4–5 min after the query ends. The `FreeableMemory` alarm fires
+  below ~1 GiB.
+- **A slow query is usually Neptune's join order, not graph size.** A variant lookup for one
+  individual via `FILTER(STRENDS(STR(?individual), …))` hit 120 s on prod, and binding the
+  individual's IRI alone still did. Binding it **plus** `hint:Query hint:joinOrder "Ordered"`
+  (`PREFIX hint: <http://aws.amazon.com/neptune/vocab/v01/QueryHints#>`), with that individual's
+  1,580 observations as the first pattern, returned the same 6 rows in 1.2 s (2026-12-22). Bind
+  specific IRIs rather than filtering on strings, put the most selective pattern first, and force
+  the order when Neptune's plan is bad. A study summary (four `COUNT(DISTINCT …)` over 620,565
+  variant observations) also hit 120 s and hasn't been rewritten.
 - **Never `DROP DEFAULT` / `CLEAR DEFAULT`** to remove "default graph" data. In Neptune the default
   graph is the union of every graph. Name `<http://aws.amazon.com/neptune/vocab/v01/DefaultNamedGraph>`
   explicitly.
 - **Plain `curl` → `AccessDeniedException`**: IAM auth is on. Use `curl --aws-sigv4
   'aws:amz:us-east-1:neptune-db'` plus `x-amz-security-token` (curl ≥ 7.75, present on AL2023).
-- **Counting a whole named-graph inventory takes ~50s** on prod (≈70M triples). Fine for a one-off,
+- **Counting a whole named-graph inventory takes ~50s** on prod (68.5M triples, 2026-12-22). Fine for a one-off,
   but it would time out a synchronous API Gateway call.
 
 ## Tooling

@@ -7,6 +7,7 @@ from aws_cdk import aws_lambda_event_sources as lambda_event_sources
 from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
+from src.contract import LIMITS
 from src.core_layer import sagebrain_core_layer, scope_to_live_graphs
 
 _BUNDLING = cdk.BundlingOptions(
@@ -69,10 +70,16 @@ class NeptuneApiStack(cdk.Stack):
             "QueryJobDLQ",
             retention_period=cdk.Duration.days(14),
         )
+        # The worker waits up to the client timeout for Neptune, plus 25 s for its DynamoDB writes
+        # and registry read. The queue hides a job 30 s longer than that, so SQS never redelivers
+        # a job that is still running.
+        worker_timeout = cdk.Duration.seconds(
+            LIMITS["neptune_client_timeout_seconds"] + 25
+        )
         self.job_queue = sqs.Queue(
             self,
             "QueryJobQueue",
-            visibility_timeout=cdk.Duration.seconds(90),  # > worker Lambda timeout
+            visibility_timeout=worker_timeout.plus(cdk.Duration.seconds(30)),
             dead_letter_queue=sqs.DeadLetterQueue(max_receive_count=2, queue=self.dlq),
         )
 
@@ -117,7 +124,7 @@ class NeptuneApiStack(cdk.Stack):
                 "NEPTUNE_ENDPOINT": neptune_read_endpoint,
                 "JOB_TABLE_NAME": self.job_table.table_name,
             },
-            timeout=cdk.Duration.seconds(75),  # Neptune complex queries can take 40s+
+            timeout=worker_timeout,
             memory_size=512,
             # Per-env cap on concurrent Neptune queries; extra jobs wait in SQS (spec 001 D-14)
             reserved_concurrent_executions=query_worker_concurrency,

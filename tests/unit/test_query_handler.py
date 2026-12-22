@@ -120,28 +120,40 @@ def test_sets_complete_with_content_type(
     assert final_values[":content_type"] == "application/sparql-results+json"
 
 
+HOSTNAME = "neptunedbcluster-x.cluster-ro-y.us-east-1.neptune.amazonaws.com"
+
+
+def error_response(status: int, text: str):
+    """A Neptune error response whose raise_for_status raises, as requests' does."""
+    mock = MagicMock()
+    mock.status_code = status
+    mock.text = text
+    mock.headers = {}
+    mock.raise_for_status.side_effect = requests.exceptions.HTTPError(
+        f"{status} Server Error for url: https://{HOSTNAME}:8182/sparql",
+        response=mock,
+    )
+    return mock
+
+
 @patch("sagebrain_core.neptune.requests.post")
 @patch("sagebrain_core.neptune.SigV4Auth")
 @patch("sagebrain_core.neptune.botocore.session.Session")
 def test_sets_error_on_neptune_http_error(
     mock_session, mock_sigv4, mock_post, handler, mock_table
 ):
-    mock_resp = MagicMock()
-    mock_resp.status_code = 400
-    mock_resp.headers = {}
-    mock_resp.raise_for_status.side_effect = requests.exceptions.HTTPError(
-        "bad request", response=mock_resp
-    )
-    mock_post.return_value = mock_resp
+    """A 4xx without Neptune's JSON body: the generic message, and a retry can't help."""
+    from sagebrain_core.failures import generic_message
 
-    with pytest.raises(requests.exceptions.HTTPError):  # noqa: F821
-        handler(make_sqs_event(default_job()), {})
+    mock_post.return_value = error_response(400, "bad request")
+
+    handler(make_sqs_event(default_job()), {})
 
     final_values = mock_table.update_item.call_args_list[-1].kwargs[
         "ExpressionAttributeValues"
     ]
     assert final_values[":status"] == "error"
-    assert "bad request" in final_values[":error"]
+    assert final_values[":error"] == generic_message("abc-123")
 
 
 @patch("sagebrain_core.neptune.requests.post")
@@ -150,7 +162,9 @@ def test_sets_error_on_neptune_http_error(
 def test_sets_error_on_unexpected_exception(
     mock_session, mock_sigv4, mock_post, handler, mock_table
 ):
-    mock_post.side_effect = Exception("connection refused")
+    from sagebrain_core.failures import generic_message
+
+    mock_post.side_effect = Exception(f"connection refused by {HOSTNAME}")
 
     with pytest.raises(Exception, match="connection refused"):
         handler(make_sqs_event(default_job()), {})
@@ -159,7 +173,153 @@ def test_sets_error_on_unexpected_exception(
         "ExpressionAttributeValues"
     ]
     assert final_values[":status"] == "error"
-    assert "connection refused" in final_values[":error"]
+    assert final_values[":error"] == generic_message("abc-123")
+
+
+# ---------------------------------------------------------------------------
+# #111 / #113 — a safe error for callers; SQS retries only transient failures
+# ---------------------------------------------------------------------------
+
+
+@patch("sagebrain_core.neptune.requests.post")
+@patch("sagebrain_core.neptune.SigV4Auth")
+@patch("sagebrain_core.neptune.botocore.session.Session")
+def test_neptune_time_limit_fails_the_job_without_retry(
+    mock_session, mock_sigv4, mock_post, handler, mock_table
+):
+    from sagebrain_core.failures import TIMEOUT_MESSAGE
+
+    mock_post.return_value = error_response(
+        500,
+        json.dumps(
+            {
+                "code": "TimeLimitExceededException",
+                "detailedMessage": "Operation terminated (deadline exceeded)",
+            }
+        ),
+    )
+
+    handler(make_sqs_event(default_job()), {})  # no raise: a retry would time out again
+
+    final_values = _final_values(mock_table)
+    assert final_values[":status"] == "error"
+    assert final_values[":error"] == TIMEOUT_MESSAGE
+
+
+@patch("sagebrain_core.neptune.requests.post")
+@patch("sagebrain_core.neptune.SigV4Auth")
+@patch("sagebrain_core.neptune.botocore.session.Session")
+def test_read_timeout_fails_the_job_without_the_hostname(
+    mock_session, mock_sigv4, mock_post, handler, mock_table
+):
+    from sagebrain_core.failures import TIMEOUT_MESSAGE
+
+    mock_post.side_effect = requests.exceptions.ReadTimeout(
+        f"HTTPSConnectionPool(host='{HOSTNAME}', port=8182): Read timed out. "
+        "(read timeout=125)"
+    )
+
+    handler(make_sqs_event(default_job()), {})
+
+    final_values = _final_values(mock_table)
+    assert final_values[":status"] == "error"
+    assert final_values[":error"] == TIMEOUT_MESSAGE
+    assert HOSTNAME not in final_values[":error"]
+
+
+@patch("sagebrain_core.neptune.requests.post")
+@patch("sagebrain_core.neptune.SigV4Auth")
+@patch("sagebrain_core.neptune.botocore.session.Session")
+def test_malformed_query_error_is_neptunes_detailed_message(
+    mock_session, mock_sigv4, mock_post, handler, mock_table
+):
+    detail = 'Malformed query: Encountered " "}" at line 1, column 20.'
+    mock_post.return_value = error_response(
+        400,
+        json.dumps({"code": "MalformedQueryException", "detailedMessage": detail}),
+    )
+
+    handler(make_sqs_event(default_job()), {})
+
+    final_values = _final_values(mock_table)
+    assert final_values[":status"] == "error"
+    assert final_values[":error"] == detail
+
+
+@patch("sagebrain_core.neptune.requests.post")
+@patch("sagebrain_core.neptune.SigV4Auth")
+@patch("sagebrain_core.neptune.botocore.session.Session")
+def test_neptune_503_is_busy_without_retry(
+    mock_session, mock_sigv4, mock_post, handler, mock_table
+):
+    from sagebrain_core.failures import BUSY_MESSAGE
+
+    mock_post.return_value = error_response(503, "<html>Service Unavailable</html>")
+
+    handler(make_sqs_event(default_job()), {})
+
+    final_values = _final_values(mock_table)
+    assert final_values[":status"] == "error"
+    assert final_values[":error"] == BUSY_MESSAGE
+
+
+@patch("sagebrain_core.neptune.requests.post")
+@patch("sagebrain_core.neptune.SigV4Auth")
+@patch("sagebrain_core.neptune.botocore.session.Session")
+def test_throttling_raises_for_sqs_retry(
+    mock_session, mock_sigv4, mock_post, handler, mock_table
+):
+    from sagebrain_core.failures import generic_message
+
+    mock_post.return_value = error_response(
+        500,
+        json.dumps({"code": "ThrottlingException", "detailedMessage": "slow down"}),
+    )
+
+    with pytest.raises(requests.exceptions.HTTPError):
+        handler(make_sqs_event(default_job()), {})
+
+    final_values = _final_values(mock_table)
+    assert final_values[":status"] == "error"
+    assert final_values[":error"] == generic_message("abc-123")
+    assert "abc-123" in final_values[":error"]
+
+
+@patch("sagebrain_core.neptune.requests.post")
+@patch("sagebrain_core.neptune.SigV4Auth")
+@patch("sagebrain_core.neptune.botocore.session.Session")
+def test_connection_error_raises_for_sqs_retry(
+    mock_session, mock_sigv4, mock_post, handler, mock_table
+):
+    mock_post.side_effect = requests.exceptions.ConnectionError(
+        f"Failed to establish a new connection to {HOSTNAME}"
+    )
+
+    with pytest.raises(requests.exceptions.ConnectionError):
+        handler(make_sqs_event(default_job()), {})
+
+    assert HOSTNAME not in _final_values(mock_table)[":error"]
+
+
+@patch("sagebrain_core.neptune.requests.post")
+@patch("sagebrain_core.neptune.SigV4Auth")
+@patch("sagebrain_core.neptune.botocore.session.Session")
+def test_failure_logs_the_full_exception_for_operators(
+    mock_session, mock_sigv4, mock_post, handler, mock_table, capsys
+):
+    mock_post.side_effect = requests.exceptions.ReadTimeout(f"{HOSTNAME}: timed out")
+
+    handler(make_sqs_event(default_job()), {})
+
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    (event,) = [e for e in lines if e.get("event") == "query_job_failed"]
+    assert event == {
+        "event": "query_job_failed",
+        "job_id": "abc-123",
+        "error_code": "ReadTimeout",
+        "final": True,
+        "error": f"{HOSTNAME}: timed out",
+    }
 
 
 # ---------------------------------------------------------------------------

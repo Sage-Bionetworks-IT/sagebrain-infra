@@ -79,7 +79,7 @@ class NeptuneAgentStack(cdk.Stack):
         self.job_queue = sqs.Queue(
             self,
             "AgentJobQueue",
-            visibility_timeout=cdk.Duration.seconds(360),  # > worker Lambda timeout
+            visibility_timeout=cdk.Duration.seconds(720),  # > worker Lambda timeout
             dead_letter_queue=sqs.DeadLetterQueue(max_receive_count=2, queue=self.dlq),
         )
 
@@ -135,9 +135,8 @@ class NeptuneAgentStack(cdk.Stack):
                 "BEDROCK_MODEL_ID": bedrock_model_id,
                 "JOB_TABLE_NAME": self.job_table.table_name,
             },
-            timeout=cdk.Duration.seconds(
-                300
-            ),  # several 60s Neptune queries + Bedrock overhead
+            # Several Neptune queries of up to ~125 s each (the client timeout), plus Bedrock calls
+            timeout=cdk.Duration.seconds(600),
             memory_size=512,
             # Cap concurrency to avoid overwhelming Bedrock/Neptune under burst traffic
             reserved_concurrent_executions=WORKER_RESERVED_CONCURRENCY,
