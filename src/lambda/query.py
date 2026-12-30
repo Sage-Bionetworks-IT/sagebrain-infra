@@ -4,6 +4,7 @@ from decimal import Decimal
 
 import boto3
 from sagebrain_core import limits  # Lambda layer
+from sagebrain_core.failures import classify
 from sagebrain_core.neptune import NeptuneConfig, execute_query
 from sagebrain_core.validation import SERVICE_REJECTED, has_service_keyword
 
@@ -57,7 +58,23 @@ def _execute_job(job: dict):
             user_agent=job.get("user_agent", "unknown"),
         )
     except Exception as e:
-        _update_job(job_id, status="error", error=str(e))
+        # The job's error goes to API callers, so it never carries str(e) (#111).
+        f = classify(e, job_id)
+        _update_job(job_id, status="error", error=f.message)
+        print(
+            json.dumps(
+                {
+                    "event": "query_job_failed",
+                    "job_id": job_id,
+                    "error_code": f.code,
+                    "final": f.final,
+                    "error": str(e),
+                }
+            )
+        )
+        # A query that timed out or was malformed fails again on retry, at double the cost (#113).
+        if f.final:
+            return
         raise
     # The result is stored in the job item, under DynamoDB's 400 KB item limit (spec 001 D-16).
     # Retrying returns the same result, so this fails the job, not the SQS message.

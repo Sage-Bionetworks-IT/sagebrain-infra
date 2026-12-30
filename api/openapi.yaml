@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Sage Brain API
-  version: 1.1.0
+  version: 1.2.0
   summary: Async SPARQL query and natural-language agent API over the Sage Brain knowledge graph.
   description: |
     Run read-only SPARQL queries, or ask natural-language questions, against the Sage Brain
@@ -30,6 +30,11 @@ info:
     **Limits.** Requests are throttled per operation and return 429 with `Retry-After` when
     over the limit. Every limit is listed in `info.x-sagebrain-limits`.
 
+    **Job errors.** A job that fails has `status: error` and an `error` message that is safe to
+    show users as-is. A query that runs longer than `neptune_query_timeout_seconds` is stopped
+    and fails with a message saying so; narrow it and submit it again. Failures that a retry
+    can't fix are not retried.
+
     **Errors.**
       - `{"error": "..."}`: application errors (validation, job not found).
       - `{"message": "..."}`: errors from the API's front door (auth, throttling, request
@@ -44,7 +49,11 @@ info:
   # (NEPTUNE_API.query_worker_concurrency), not here.
   x-sagebrain-limits:
     query_max_chars: 8000
-    neptune_query_timeout_seconds: 60
+    # Neptune stops a query that runs longer than this (its neptune_query_timeout).
+    neptune_query_timeout_seconds: 120
+    # The query service waits this long for Neptune, a little longer than Neptune's own
+    # limit, so Neptune ends a slow query itself and nothing keeps running unobserved.
+    neptune_client_timeout_seconds: 125
     question_max_chars: 2000
     source_max_chars: 64
     # Throttle applied to each operation.
@@ -169,11 +178,21 @@ paths:
                     status: complete
                     results: '{"head":{"vars":["s"]},"results":{"bindings":[]}}'
                     content_type: application/sparql-results+json
-                error:
+                timedOut:
                   value:
                     job_id: "4f1c6a52-0f0e-4d8e-9a59-3c2b1e7f0a11"
                     status: error
-                    error: "400 Client Error: Bad Request"
+                    error: "The query ran for longer than 120 seconds and was stopped. Narrow it (more specific patterns, filters or a LIMIT) and try again."
+                malformed:
+                  value:
+                    job_id: "4f1c6a52-0f0e-4d8e-9a59-3c2b1e7f0a11"
+                    status: error
+                    error: "Malformed query: Encountered \" \"}\" \"} \"\" at line 1, column 25."
+                busy:
+                  value:
+                    job_id: "4f1c6a52-0f0e-4d8e-9a59-3c2b1e7f0a11"
+                    status: error
+                    error: "Sage Brain's database was too busy to finish this query. Try again in a few minutes, or narrow the query."
                 resultTooLarge:
                   value:
                     job_id: "4f1c6a52-0f0e-4d8e-9a59-3c2b1e7f0a11"
@@ -439,7 +458,9 @@ components:
           default: application/sparql-results+json
         error:
           type: string
-          description: Error message (present when status is error).
+          description: |
+            Error message (present when status is error). Safe to show users as-is: it
+            never includes infrastructure details.
 
     AgentStep:
       type: object
@@ -479,7 +500,9 @@ components:
           description: Agent answer (present when status is complete).
         error:
           type: string
-          description: Error message (present when status is error).
+          description: |
+            Error message (present when status is error). Safe to show users as-is: it
+            never includes infrastructure details.
 
     ErrorBody:
       type: object

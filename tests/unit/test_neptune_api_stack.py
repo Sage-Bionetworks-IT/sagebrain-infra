@@ -3,6 +3,7 @@ import pytest
 from aws_cdk import aws_ec2 as ec2
 from aws_cdk.assertions import Match, Template
 
+from src.contract import LIMITS
 from src.neptune_api_stack import NeptuneApiStack
 from src.utils import load_context_config
 
@@ -53,10 +54,21 @@ def test_lambda_function_created(template):
     )
 
 
-def test_query_worker_lambda_timeout_is_75s(template):
+def test_query_worker_timeout_outlasts_the_neptune_client_timeout(template):
+    # 125 s client timeout + 25 s for the DynamoDB writes and registry read
+    assert LIMITS["neptune_client_timeout_seconds"] + 25 == 150
     template.has_resource_properties(
         "AWS::Lambda::Function",
-        {"Handler": "query.handler", "Timeout": 75},
+        {"Handler": "query.handler", "Timeout": 150},
+    )
+
+
+def test_job_queue_visibility_outlasts_the_worker_timeout(template):
+    # Worker timeout + 30 s, so SQS never redelivers a job that is still running
+    assert LIMITS["neptune_client_timeout_seconds"] + 25 + 30 == 180
+    template.has_resource_properties(
+        "AWS::SQS::Queue",
+        {"VisibilityTimeout": 180, "RedrivePolicy": Match.any_value()},
     )
 
 

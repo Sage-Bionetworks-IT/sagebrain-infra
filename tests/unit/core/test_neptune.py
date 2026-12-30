@@ -1,4 +1,4 @@
-"""T103 — execute_query: SigV4 POST to Neptune, 60 s timeout, sparql_query audit log."""
+"""T103 — execute_query: SigV4 POST to Neptune, client timeout, sparql_query audit log."""
 
 import json
 from unittest.mock import MagicMock, patch
@@ -66,12 +66,14 @@ def test_posts_signed_form_to_sparql_endpoint(post):
     assert post.sigv4.call_args.args[1:] == ("neptune-db", "us-east-1")
 
 
-def test_uses_spec_timeout(post):
+def test_waits_longer_than_neptunes_own_limit(post):
+    # #112: Neptune ends a slow query itself, so the worker never abandons a running one.
     post.return_value = _response()
     _run()
     assert (
-        post.call_args.kwargs["timeout"] == limits.NEPTUNE_QUERY_TIMEOUT_SECONDS == 60
+        post.call_args.kwargs["timeout"] == limits.NEPTUNE_CLIENT_TIMEOUT_SECONDS == 125
     )
+    assert limits.NEPTUNE_CLIENT_TIMEOUT_SECONDS > limits.NEPTUNE_QUERY_TIMEOUT_SECONDS
 
 
 def test_returns_result(post):
@@ -117,6 +119,19 @@ def test_http_error_logged_with_neptune_status_and_reraised(post, capsys):
         _run()
     (event,) = _audit_events(capsys)
     assert event["status_code"] == 400
+    assert event["error_code"] == "HTTP 400"
+
+
+def test_http_error_logs_neptunes_error_code(post, capsys):
+    post.return_value = _response(
+        status=500,
+        text='{"code":"TimeLimitExceededException","detailedMessage":"Operation terminated"}',
+    )
+    with pytest.raises(requests.exceptions.HTTPError):
+        _run()
+    (event,) = _audit_events(capsys)
+    assert event["status_code"] == 500
+    assert event["error_code"] == "TimeLimitExceededException"
 
 
 def test_transport_error_logged_as_500_and_reraised(post, capsys):
@@ -125,6 +140,7 @@ def test_transport_error_logged_as_500_and_reraised(post, capsys):
         _run()
     (event,) = _audit_events(capsys)
     assert event["status_code"] == 500
+    assert event["error_code"] == "ConnectTimeout"
 
 
 def test_config_from_env(monkeypatch):
@@ -207,6 +223,7 @@ def test_registry_error_fails_the_query_without_calling_neptune(post, capsys):
     (event,) = _audit_events(capsys)
     assert event["status_code"] == 500
     assert event["graphs"] is None
+    assert event["error_code"] == "RuntimeError"
 
 
 def test_scoping_config_from_env(monkeypatch):
