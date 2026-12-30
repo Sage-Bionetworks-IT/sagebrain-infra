@@ -33,7 +33,7 @@ aws --profile sagebrain sso login       # prod
 | NeptuneVizStack | `app-dev-neptune-viz` | Open-source Graph Explorer on Fargate behind an IP-restricted ALB (VPN-only). **Dev only**: not in prod |
 | NeptunePipelineStack | `app-dev-neptune-pipeline` | Append-only ingestion — S3 `manifest.ttl` → EventBridge → Step Functions → Neptune bulk loader (one named graph per snapshot) |
 | ApiEdgeStack | `app-dev-api` | Unified API (spec 001): the one REST API: `/query`, `/ask` and public docs at `/api`, in front of the job tables/queues. `API_EDGE.enabled` (on in dev and prod) |
-| MonitoringStack | `app-dev-monitoring` | Dashboard for the workers, queues/DLQs, job tables and Neptune (the API's own alarms and dashboard are in `app-dev-api`) |
+| MonitoringStack | `app-dev-monitoring` | Dashboard for the workers, queues/DLQs, job tables and Neptune, plus the DLQ and Neptune low-memory (`FreeableMemory`, `MONITORING_ALARMS`) alarms (the API's own alarms and dashboard are in `app-dev-api`) |
 
 ## S3 Data Bucket
 
@@ -182,7 +182,13 @@ below); this stack holds the job table, the queue and the worker.
   `sagebrain_core.neptune.execute_query` from the **`sagebrain_core` Lambda layer** (`core/`,
   built by `src/core_layer.py`)
 - Signs requests with SigV4 (`neptune-db` service)
-- **60s Neptune timeout** (`sagebrain_core.limits.NEPTUNE_QUERY_TIMEOUT_SECONDS`) — handles 40s+ complex queries on the 2.27M-triple graph
+- **120 s Neptune timeout** (`limits.NEPTUNE_QUERY_TIMEOUT_SECONDS`, Neptune's own `neptune_query_timeout`). The
+  HTTP wait is 125 s (`NEPTUNE_CLIENT_TIMEOUT_SECONDS`), so Neptune stops a slow query itself with
+  `TimeLimitExceededException` and the worker never abandons one still running (#112). Lambda timeout 150 s, SQS visibility 180 s
+- **Final vs retried failures** (`sagebrain_core.failures.classify`, #111/#113): a job `error` is a stable message that's safe
+  to show users, never the raw exception. A timeout, malformed query, memory/limit exhaustion or other 4xx fails the job with
+  no SQS retry (Neptune already did the work); connection errors, throttling, 429, other 5xx and registry read errors are
+  retried. Classified by Neptune's JSON `code`, not HTTP status; `sparql_query` logs `error_code` on failures
 - Only has `ReadDataViaQuery`, `GetEngineStatus`, `GetQueryStatus` IAM permissions
 - **Logs every query** to CloudWatch as structured JSON: `job_id`, `source`, `principal`, IP, user agent, duration, status.
   `principal` is the message's `user_id` (D-19); a message without one fails its job
@@ -214,17 +220,17 @@ GET /ask/{job_id} (app-*-api)  →  DynamoDB
 - Model: `us.anthropic.claude-sonnet-5-5` in dev, `us.anthropic.claude-sonnet-4-6` in prod (cross-region inference profiles), set per environment by
   `AGENT.bedrock_model_id` in `config/base.yaml` (override in `config/<env>.yaml`). Each model needs its
   Bedrock Marketplace agreement accepted once per account, or calls fail with `AccessDeniedException`
-- Calls `sagebrain_core.query_service.run_query` **in-process** (spec 001 Phase 1b): validation, the 60 s
+- Calls `sagebrain_core.query_service.run_query` **in-process** (spec 001 Phase 1b): validation, the 120 s
   Neptune timeout and the `sparql_query` audit log (`source=agent`, `principal=<user_id>`) all come from
-  `sagebrain_core`. `_safe_sparql` (SELECT-only) runs first. Over-length queries become
-  `tool_result` error steps and the job continues. Runs in VPC with read-only `neptune-db` IAM + 8182 ingress.
+  `sagebrain_core`. `_safe_sparql` (SELECT-only) runs first. Over-length queries and final query failures (e.g. a timeout) become
+  `tool_result` error steps, so the model can narrow its query, and the job continues. Runs in VPC with read-only `neptune-db` IAM + 8182 ingress.
   Its rate bound is the reserved concurrency of 10 (`agent_worker_concurrency` in the contract)
 - SQS message: `{job_id, question, user_id, source_ip}`; one without `user_id` fails its job. No credential
   is ever in the message
 - Writes `status=complete` (with `answer`/`steps`) or `status=error` to DynamoDB when done
 - **Logs every invocation** to CloudWatch: `job_id`, question, status, step count, duration
 - Concurrency capped at 10 — prevents Bedrock/Neptune overload under burst traffic
-- Failed jobs retry twice then land in the DLQ
+- Failed jobs retry twice then land in the DLQ. The job's `error` is a safe message. Lambda timeout 600 s, SQS visibility 720 s
 - Requires **Bedrock model access** enabled in AWS Console → Bedrock → Model access (one-time account setup)
 
 ### DynamoDB job items
@@ -384,7 +390,7 @@ Tests live in `tests/unit/`. Lambda handler tests import from `src/lambda/` via 
 - **Synapse team-gated auth** — the API requires a valid Synapse PAT/OAuth token and membership in the environment's Synapse team (dev: 273957, prod: 3605470) (`AUTH.synapse_team_id`). The Lambda authorizer validates via Synapse's `/userProfile` + `/team/{id}/member/{userId}/membershipStatus` endpoints; successful results are cached 5 min in the authorizer Lambda's memory (API Gateway caching is off).
 - **S3 bulk loader** is used for all data loading — not SPARQL INSERT batches. Neptune assumes `NeptuneLoadRole` (trusted by `rds.amazonaws.com`) to read from S3.
 - **Snapshot-partitioned S3 layout** (`{portal}/{tag}/data/`, tag a date or `v…` release) preserves a historical data lake. Each snapshot loads append-only into its own named graph; nothing resets Neptune.
-- **`/query` and `/ask` are async (submit + poll)** — Neptune SPARQL on the 2.27M-triple graph takes 4–40s; synchronous API Gateway has a hard 29s limit. SQS + DynamoDB decouples HTTP from execution for both `/query` and `/ask`.
+- **`/query` and `/ask` are async (submit + poll)** — Neptune SPARQL on prod's ~32M live triples takes seconds to the 120 s limit; synchronous API Gateway has a hard 29s limit. SQS + DynamoDB decouples HTTP from execution for both `/query` and `/ask`.
 - **Agent calls the shared query service in-process** (`sagebrain_core.run_query`), not `/query` over HTTP. The chokepoint is the library, not the endpoint: the same validation, Neptune timeout and `sparql_query` audit log apply to every caller.
 - **Worker concurrency is capped** — query worker per env (dev 5, prod 10) to protect the single Neptune instance; agent worker capped at 10 concurrent invocations to prevent Bedrock rate-limit errors under burst traffic.
 - **Agent Lambda is ARM_64** — bundled with `platform=linux/arm64` to match compiled dependencies on Apple Silicon dev machines.

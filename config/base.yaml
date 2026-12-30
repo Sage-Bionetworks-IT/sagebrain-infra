@@ -48,6 +48,12 @@ API_EDGE_ALARMS:
   # Scaling path 2: oldest message in the query or ask job queue
   queue_oldest_message_seconds: 300
 
+# Alarm thresholds for the job backends and Neptune (app-{env}-monitoring).
+MONITORING_ALARMS:
+  # Minimum Neptune FreeableMemory in 3 of 5 minutes. On 2026-12-16 heavy queries held prod at
+  # its 16 NCU maximum with 0 bytes free for several minutes, and queries got 503s.
+  neptune_freeable_memory_bytes: 1073741824  # 1 GiB
+
 # Append-only ingestion pipeline. Triggers on {portal}/{tag}/manifest.ttl uploads
 # (tag: YYYY-MM-DD or v<release>) and bulk-loads {portal}/{tag}/data/ (Turtle only)
 # into its own named graph. The manifest is the trigger and stays outside the load path.

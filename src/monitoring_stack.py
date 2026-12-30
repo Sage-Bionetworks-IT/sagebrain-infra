@@ -17,7 +17,7 @@ class MonitoringStack(cdk.Stack):
     Layout (top to bottom):
       - Query jobs  (worker, SQS + DLQ alarm, DynamoDB)
       - Agent jobs  (worker + concurrency, SQS + DLQ alarm, DynamoDB)
-      - Neptune     (CPU, memory, SPARQL req/s, cache hit ratio)
+      - Neptune     (CPU, memory + low-memory alarm, SPARQL req/s, cache hit ratio)
     """
 
     def __init__(
@@ -36,6 +36,8 @@ class MonitoringStack(cdk.Stack):
         agent_job_table: dynamodb.Table,
         # Neptune
         neptune_cluster_id: str,
+        # config MONITORING_ALARMS
+        alarm_thresholds: dict,
         # Alarms email this topic (the unified API's, src/api_edge_monitoring.py); None: no action
         alarm_topic: sns.ITopic | None = None,
         **kwargs,
@@ -280,6 +282,26 @@ class MonitoringStack(cdk.Stack):
         # ------------------------------------------------------------------ #
         # Neptune
         # ------------------------------------------------------------------ #
+        min_free_bytes = alarm_thresholds["neptune_freeable_memory_bytes"]
+        neptune_memory_alarm = cw.Alarm(
+            self,
+            "NeptuneFreeableMemoryAlarm",
+            metric=_neptune_metric(
+                "FreeableMemory",
+                statistic="Minimum",
+                period=cdk.Duration.minutes(1),
+            ),
+            threshold=min_free_bytes,
+            evaluation_periods=5,
+            datapoints_to_alarm=3,
+            comparison_operator=cw.ComparisonOperator.LESS_THAN_THRESHOLD,
+            alarm_description=(
+                f"Neptune freeable memory below {min_free_bytes} bytes in 3 of 5 minutes"
+            ),
+            treat_missing_data=cw.TreatMissingData.NOT_BREACHING,
+        )
+        if alarm_topic:
+            neptune_memory_alarm.add_alarm_action(cw_actions.SnsAction(alarm_topic))
         dashboard.add_widgets(
             cw.TextWidget(
                 markdown="# Neptune",
@@ -298,7 +320,7 @@ class MonitoringStack(cdk.Stack):
                         period=cdk.Duration.minutes(1),
                     )
                 ],
-                width=8,
+                width=6,
             ),
             cw.GraphWidget(
                 title="Freeable Memory (bytes)",
@@ -310,7 +332,12 @@ class MonitoringStack(cdk.Stack):
                         period=cdk.Duration.minutes(1),
                     )
                 ],
-                width=8,
+                width=6,
+            ),
+            cw.AlarmWidget(
+                title="Freeable Memory (alarm if minimum is low)",
+                alarm=neptune_memory_alarm,
+                width=6,
             ),
             cw.GraphWidget(
                 title="Buffer Cache Hit Ratio (%)",
@@ -322,7 +349,7 @@ class MonitoringStack(cdk.Stack):
                         period=cdk.Duration.minutes(1),
                     )
                 ],
-                width=8,
+                width=6,
             ),
         )
         dashboard.add_widgets(

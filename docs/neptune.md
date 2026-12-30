@@ -63,7 +63,7 @@ curl -H "Authorization: Bearer <synapse-pat>" <ApiBaseUrl>/query/abc-123
 # → {"job_id": "abc-123", "status": "complete", "results": "{...sparql-results+json...}", "content_type": "..."}
 ```
 
-Complex queries on the 2.27M-triple graph can take 25–40s — the async pattern means they complete successfully rather than hitting a 504.
+Queries see each portal's live snapshot (about 32M triples in prod, 2026-12-22). Complex ones can take a minute or more; the async pattern means they complete rather than hitting a 504. Neptune stops any query after 120 s, and the job fails with a message saying so: narrow it and submit it again.
 
 ### From the AI Agent API (natural language)
 

@@ -48,6 +48,17 @@ Newest first within each theme. Each entry: the decision → why → where it wa
   (`delete-stack`) after the promotion deploys.
 
 ## API / auth
+- **The worker waits out Neptune's 120 s limit; failures after Neptune did the work are final
+  (2026-12-22, #111, #112, #113).** On 2026-12-16 one user's 4 heavy `/query` jobs each hit the
+  worker's 60 s HTTP timeout and each ran twice (SQS redelivery), while Neptune kept running the
+  abandoned copies up to its own 120 s: prod sat at its 16 NCU max for 15 min, FreeableMemory hit
+  0 and other queries got 503. The HTTP wait is now 125 s, so Neptune ends a slow query itself with
+  `TimeLimitExceededException`. Chosen over a `queryTimeout` hint (rewrites user SPARQL) and over
+  lowering `neptune_query_timeout` (the loader's ~50 s drop batches are sized to 120 s). 120 s, not
+  60 s: timed alone, the facet summary query takes ~75 s. A timeout, malformed query, memory
+  exhaustion or other 4xx fails the job with no retry, since a retry fails the same way at double
+  the cost; only transient failures retry. The job `error` is a fixed safe message: the raw
+  exception named the reader endpoint.
 - **Both APIs are async (submit + poll)**, because SPARQL takes 4–40s and API Gateway caps at 29s (#18).
 - **Synapse team-gated authorizer** (#31, #40). Dev and prod use different teams (#63, issue #62).
 - **Spec-driven development, one API Gateway endpoint** (spec 001). The contract comes first: a
@@ -63,8 +74,8 @@ Newest first within each theme. Each entry: the decision → why → where it wa
   response streaming, long-lived connections, >29 s sync calls or >10 MB bodies (spec 001 R-1).
   This supersedes the FastAPI PR #72. No custom domain yet: the `execute-api` URL is HTTPS (R-16).
 - **Rate limits stay at API Gateway; per-principal buckets deferred (2026-10-12, #74).** Agent
-  queries skip API Gateway but are bounded by the worker's reserved concurrency of 10 and the 60 s
-  timeout. This amended constitution article V (rate is no longer one of the service's limits) and
+  queries skip API Gateway but are bounded by the worker's reserved concurrency of 10 and the Neptune
+  query timeout. This amended constitution article V (rate is no longer one of the service's limits) and
   removed #71's DynamoDB rate limiter; per-principal buckets wait until one user actually starves
   others (spec 001 R-5). Tracked in #75, which has the signals, the design (an in-service DynamoDB
   limiter, not Valkey: a 5–10 ms check doesn't matter at 4–40 s queries and needs no VPC), and the

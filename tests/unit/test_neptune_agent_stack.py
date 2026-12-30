@@ -5,6 +5,7 @@ import pytest
 from aws_cdk import aws_ec2 as ec2
 from aws_cdk.assertions import Match, Template
 
+from src.contract import LIMITS
 from src.neptune_agent_stack import WORKER_RESERVED_CONCURRENCY, NeptuneAgentStack
 from src.utils import load_context_config
 
@@ -57,7 +58,7 @@ def _worker(template):
 def test_agent_worker_lambda_created(template):
     template.has_resource_properties(
         "AWS::Lambda::Function",
-        {"Handler": "agent.handler", "Timeout": 300},
+        {"Handler": "agent.handler", "Timeout": 600},
     )
 
 
@@ -184,14 +185,16 @@ def test_agent_sg_to_neptune_sg_ingress_on_8182(template):
     ]
 
 
-def test_worker_limits_unchanged(template):
+def test_worker_limits(template):
     worker = _worker(template)
     assert worker["ReservedConcurrentExecutions"] == 10
-    assert worker["Timeout"] == 300
+    assert worker["Timeout"] == 600
+    # Room for several queries that each run to the Neptune client timeout, plus Bedrock calls
+    assert worker["Timeout"] >= 4 * LIMITS["neptune_client_timeout_seconds"]
     template.has_resource_properties(
         "AWS::SQS::Queue",
         {
-            "VisibilityTimeout": 360,
+            "VisibilityTimeout": 720,
             "RedrivePolicy": {
                 "maxReceiveCount": 2,
                 "deadLetterTargetArn": Match.any_value(),

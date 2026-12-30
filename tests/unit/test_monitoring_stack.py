@@ -8,6 +8,9 @@ from aws_cdk import aws_sqs as sqs
 from aws_cdk.assertions import Template
 
 from src.monitoring_stack import MonitoringStack
+from src.utils import load_context_config
+
+ALARMS = load_context_config("dev")["MONITORING_ALARMS"]
 
 
 @pytest.fixture(scope="module")
@@ -54,6 +57,7 @@ def template():
         agent_dlq=_queue("ADLQ"),
         agent_job_table=_table("ATable"),
         neptune_cluster_id="cluster-TESTCLUSTERID",
+        alarm_thresholds=ALARMS,
         alarm_topic=sns.Topic(stub, "AlarmTopic"),
     )
     return Template.from_stack(stack)
@@ -84,8 +88,8 @@ def test_dashboard_url_output_exists(template):
 # ---------------------------------------------------------------------------
 
 
-def test_two_dlq_alarms_created(template):
-    template.resource_count_is("AWS::CloudWatch::Alarm", 2)
+def test_two_dlq_alarms_and_a_neptune_memory_alarm(template):
+    template.resource_count_is("AWS::CloudWatch::Alarm", 3)
 
 
 def test_every_alarm_notifies_the_alarm_topic(template):
@@ -120,6 +124,32 @@ def test_agent_dlq_alarm_threshold_is_one(template):
             "TreatMissingData": "notBreaching",
         },
     )
+
+
+def test_neptune_freeable_memory_alarm(template):
+    assert ALARMS["neptune_freeable_memory_bytes"] == 1073741824  # 1 GiB
+    template.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {
+            "Namespace": "AWS/Neptune",
+            "MetricName": "FreeableMemory",
+            "Dimensions": [
+                {"Name": "DBClusterIdentifier", "Value": "cluster-TESTCLUSTERID"}
+            ],
+            "Statistic": "Minimum",
+            "Period": 60,
+            "Threshold": ALARMS["neptune_freeable_memory_bytes"],
+            "EvaluationPeriods": 5,
+            "DatapointsToAlarm": 3,
+            "ComparisonOperator": "LessThanThreshold",
+            "TreatMissingData": "notBreaching",
+        },
+    )
+    (alarm,) = template.find_resources(
+        "AWS::CloudWatch::Alarm", {"Properties": {"MetricName": "FreeableMemory"}}
+    ).values()
+    (action,) = alarm["Properties"]["AlarmActions"]
+    assert "AlarmTopic" in str(action)
 
 
 # ---------------------------------------------------------------------------

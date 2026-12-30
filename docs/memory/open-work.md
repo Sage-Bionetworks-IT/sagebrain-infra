@@ -16,9 +16,15 @@ resolves it.
   graphs add a de-duplicating merge (~1.5× summed execution time at 2 graphs, ~2× at 3). Signal:
   summed execution time of scoped queries vs portal count. Graph Explorer and the bastion are
   still unscoped (they see every snapshot).
-- **Neptune's error body is dropped** by `raise_for_status()` (the job shows only `500 Server
-  Error`), and the query worker re-raises so SQS redelivers Neptune 5xx failures ~3×, adding load
-  (spec 004 research Q7). Neptune audit/slow-query logs are exported but disabled.
+- **Heavy queries vs one Neptune instance** (scaling path, 2026-12-22): at 120 s each, prod's
+  `query_worker_concurrency` of 10 lets 10 heavy queries run at once on the single serverless
+  instance, and 4 exhausted its 16 NCU on 2026-12-16 (gotchas). Signal: the `FreeableMemory` and
+  oldest-queued-job alarms. Options: lower prod's concurrency (longer queue waits); raise
+  `serverless_max_capacity` (NCU-hours while scaled up, and slow queries come from join order, not
+  size); per-user concurrency (#75); sweep superseded snapshots (#88: 36.5M of prod's 68.5M triples).
+- **Join-order guidance** for query authors and the agent's prompt (bind IRIs, `hint:joinOrder`;
+  see gotchas) is open.
+- Neptune audit/slow-query logs are exported but disabled.
 - Agent hardening: sanitize `/ask` errors (#22, PR #53); avoid logging full questions (#21);
   CORS / abuse protections (#23); `get_schema` can be unbounded (#30).
 - Normalize header keys in the query Lambda's logs (#20).

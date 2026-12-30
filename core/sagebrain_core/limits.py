@@ -3,7 +3,10 @@
 QUERY_MAX_CHARS = 8000
 QUESTION_MAX_CHARS = 2000
 SOURCE_MAX_CHARS = 64  # X-Source header, recorded in the sparql_query audit log
-NEPTUNE_QUERY_TIMEOUT_SECONDS = 60
+NEPTUNE_QUERY_TIMEOUT_SECONDS = 120  # Neptune's own neptune_query_timeout
+# Above Neptune's limit, so Neptune ends a slow query itself and the worker never abandons
+# one that is still running (#112).
+NEPTUNE_CLIENT_TIMEOUT_SECONDS = 125
 
 # API Gateway throttle, applied per method; the status methods get their own override.
 METHOD_RATE_RPS = 50
