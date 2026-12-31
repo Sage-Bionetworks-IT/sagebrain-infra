@@ -7,7 +7,7 @@ VPC_CIDR: 10.254.172.0/24
 NEPTUNE:
   instance_count: 1
   serverless_min_capacity: 2.0
-  serverless_max_capacity: 16.0
+  serverless_max_capacity: 32.0  # one heavy query filled 16 NCU (docs/memory/gotchas.md)
   deletion_protection: true
 
 # Graph Explorer is dev-only (SKG-230): prod keeps config/base.yaml's NEPTUNE_VIZ.enabled: false.
