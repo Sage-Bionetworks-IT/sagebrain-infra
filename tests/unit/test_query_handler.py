@@ -535,6 +535,82 @@ def test_result_at_max_result_bytes_completes(
     assert _final_values(mock_table)[":status"] == "complete"
 
 
+def _pretty_result(rows):
+    """A SPARQL JSON result laid out the way Neptune sends it."""
+    cell = {"type": "literal", "value": "é"}
+    body = {
+        "head": {"vars": ["a", "b"]},
+        "results": {"bindings": [{"a": cell, "b": cell}] * rows},
+    }
+    return json.dumps(body, indent=2, separators=(",", " : "), ensure_ascii=False)
+
+
+@patch("sagebrain_core.neptune.requests.post")
+@patch("sagebrain_core.neptune.SigV4Auth")
+@patch("sagebrain_core.neptune.botocore.session.Session")
+def test_result_that_fits_without_whitespace_completes(
+    mock_session, mock_sigv4, mock_post, handler, mock_table
+):
+    from sagebrain_core import limits
+
+    pretty = _pretty_result(rows=3000)
+    assert len(pretty.encode("utf-8")) > limits.MAX_RESULT_BYTES
+    mock_post.return_value = _response_with_text(pretty)
+
+    handler(make_sqs_event(default_job()), {})
+
+    final_values = _final_values(mock_table)
+    assert final_values[":status"] == "complete"
+    stored = final_values[":results"]
+    assert len(stored.encode("utf-8")) <= limits.MAX_RESULT_BYTES
+    assert json.loads(stored) == json.loads(pretty)
+
+
+@patch("sagebrain_core.neptune.requests.post")
+@patch("sagebrain_core.neptune.SigV4Auth")
+@patch("sagebrain_core.neptune.botocore.session.Session")
+def test_result_over_the_limit_without_whitespace_is_an_error(
+    mock_session, mock_sigv4, mock_post, handler, mock_table
+):
+    mock_post.return_value = _response_with_text(_pretty_result(rows=6000))
+
+    handler(make_sqs_event(default_job()), {})
+
+    assert _final_values(mock_table)[":status"] == "error"
+
+
+@patch("sagebrain_core.neptune.requests.post")
+@patch("sagebrain_core.neptune.SigV4Auth")
+@patch("sagebrain_core.neptune.botocore.session.Session")
+def test_result_too_large_to_ever_fit_is_not_parsed(
+    mock_session, mock_sigv4, mock_post, handler, mock_table
+):
+    from sagebrain_core import limits
+
+    text = json.dumps(["x"]) + " " * (3 * limits.MAX_RESULT_BYTES)
+    mock_post.return_value = _response_with_text(text)
+
+    handler(make_sqs_event(default_job()), {})
+
+    assert _final_values(mock_table)[":status"] == "error"
+
+
+@pytest.mark.parametrize("text", ["not json", '{"value": "\\ud800"}'])
+@patch("sagebrain_core.neptune.requests.post")
+@patch("sagebrain_core.neptune.SigV4Auth")
+@patch("sagebrain_core.neptune.botocore.session.Session")
+def test_result_that_cannot_be_compacted_is_stored_as_is(
+    mock_session, mock_sigv4, mock_post, text, handler, mock_table
+):
+    mock_post.return_value = _response_with_text(text)
+
+    handler(make_sqs_event(default_job()), {})
+
+    final_values = _final_values(mock_table)
+    assert final_values[":status"] == "complete"
+    assert final_values[":results"] == text
+
+
 # ---------------------------------------------------------------------------
 # Principal in the sparql_query audit event (spec 001 D-19)
 # ---------------------------------------------------------------------------

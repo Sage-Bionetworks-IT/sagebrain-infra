@@ -77,6 +77,12 @@ Symptom → cause → fix. Add one when something cost you more than 15 minutes.
   specific IRIs rather than filtering on strings, put the most selective pattern first, and force
   the order when Neptune's plan is bad. A study summary (four `COUNT(DISTINCT …)` over 620,565
   variant observations) also hit 120 s and hasn't been rewritten.
+- **`joinOrder "Ordered"` follows the order you wrote, including a bad one.** Two Sage Brain portal
+  queries timed out at 120 s until pinned (2026-12-30): shared assays → 11 s, drug screening → 2 s.
+  Its RNA-seq query timed out *because* it was pinned: `?f a nf:File ; nf:parentStudy ?study` pairs
+  every dataset with all ~572k NF files, and `?f nf:parentStudy ?study ; … ; a nf:File` took 11 s.
+  Start each block from a variable that is already bound, and put `a <Class>` last. Time candidates
+  one at a time: a query that times out leaves prod short of memory for about 6 minutes.
 - **Never `DROP DEFAULT` / `CLEAR DEFAULT`** to remove "default graph" data. In Neptune the default
   graph is the union of every graph. Name `<http://aws.amazon.com/neptune/vocab/v01/DefaultNamedGraph>`
   explicitly.
