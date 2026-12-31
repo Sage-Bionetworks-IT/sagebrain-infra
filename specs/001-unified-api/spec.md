@@ -101,7 +101,8 @@ beyond the team.
     user_agent, status_code, duration_ms, timestamp`) and adds `principal`: the caller's
     `user_id` for direct and agent queries (D-19).
 
-  A result larger than 350 KB (350000 bytes, `max_result_bytes`) is not stored: the job is
+  The result is stored without insignificant JSON whitespace. If it is still larger than 350 KB
+  (350000 bytes, `max_result_bytes`), it is not stored: the job is
   marked `error` with `"Result exceeds 350 KB; add LIMIT or narrow the query"` (D-16).
 
   Callers:
