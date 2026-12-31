@@ -86,7 +86,7 @@ Signal: the request-volume alarm, or 429s on the status methods.
 
 **2. Other limits, flagged in the order they are likely to bite:**
 - **Neptune throughput.** Neptune Serverless scales *up*, not out: each env has one
-  `db.serverless` instance that grows to `serverless_max_capacity` (dev 4, prod 16 NCU) and
+  `db.serverless` instance that grows to `serverless_max_capacity` (dev 4, prod 32 NCU) and
   then queues queries, and that queue time counts toward the 60 s timeout. Prod's 10 query
   workers at ~20 s a query finish about 0.5 queries/s. Growing toward max NCU also raises the
   Neptune bill. The D-14 caps are safety bounds, not tuned values; tuning them needs a probe

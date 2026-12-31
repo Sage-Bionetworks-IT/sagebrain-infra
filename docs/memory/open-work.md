@@ -18,10 +18,13 @@ resolves it.
   still unscoped (they see every snapshot).
 - **Heavy queries vs one Neptune instance** (scaling path, 2026-12-22): at 120 s each, prod's
   `query_worker_concurrency` of 10 lets 10 heavy queries run at once on the single serverless
-  instance, and 4 exhausted its 16 NCU on 2026-12-16 (gotchas). Signal: the `FreeableMemory` and
+  instance, and 4 exhausted 16 NCU on 2026-12-16 (gotchas). Prod's maximum went from 16 to 32 NCU
+  on 2026-12-30; a load test with real queries is still open. Signal: the `FreeableMemory` and
   oldest-queued-job alarms. Options: lower prod's concurrency (longer queue waits); raise
-  `serverless_max_capacity` (NCU-hours while scaled up, and slow queries come from join order, not
-  size); per-user concurrency (#75); sweep superseded snapshots (#88: 36.5M of prod's 68.5M triples).
+  `serverless_max_capacity` again; read replicas (`instance_count`: the first only takes reads off
+  the writer, so doubling query capacity takes two, in promotion tier 2+ to scale separately, plus a
+  higher `query_worker_concurrency`); per-user concurrency (#75); sweep superseded snapshots (#88:
+  36.5M of prod's 68.5M triples).
 - **Join-order guidance** for query authors and the agent's prompt (bind IRIs, `hint:joinOrder`;
   see gotchas) is open.
 - Neptune audit/slow-query logs are exported but disabled.

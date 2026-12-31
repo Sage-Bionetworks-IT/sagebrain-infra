@@ -223,7 +223,7 @@ Neptune settings live in `config/base.yaml` (merged with environment overrides):
 |---|---|---|---|
 | Dev | `1.0` | `4.0` | Lower cost default |
 | Stage | `1.0` | `8.0` | Mirrors baseline prod behavior |
-| Prod | `2.0` | `16.0` | Higher ceiling for production load |
+| Prod | `2.0` | `32.0` | Higher ceiling for production load |
 
 ## Monitoring
 
