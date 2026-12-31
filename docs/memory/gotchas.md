@@ -68,7 +68,7 @@ Symptom → cause → fix. Add one when something cost you more than 15 minutes.
   15 min, FreeableMemory hit 0 twice and two in-flight queries got 503 at the same instant; the
   engine didn't restart. Timed alone (2026-12-22), one heavy query pins 16 NCU and nearly empties
   memory, which Neptune frees only 4–5 min after the query ends. The `FreeableMemory` alarm fires
-  below ~1 GiB.
+  below ~1 GiB. Prod's maximum was raised to 32 NCU on 2026-12-30 (decisions).
 - **A slow query is usually Neptune's join order, not graph size.** A variant lookup for one
   individual via `FILTER(STRENDS(STR(?individual), …))` hit 120 s on prod, and binding the
   individual's IRI alone still did. Binding it **plus** `hint:Query hint:joinOrder "Ordered"`

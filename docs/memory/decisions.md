@@ -39,6 +39,11 @@ Newest first within each theme. Each entry: the decision → why → where it wa
 - **Removed: the SageMaker stack** (#56). It was the old way into the VPC; direct access is now the
   temporary bastion ([runbook](runbooks/direct-neptune-access.md)). **Reverted: cost anomaly
   alerts** (#55 → #57).
+- **Prod's Neptune maximum is 32 NCU, up from 16 (2026-12-30); dev stays at 4.** One heavy query
+  could use all 16 (32 GiB). It costs nothing until used: $5.15/h at the new maximum instead of
+  $2.57/h ($0.1608 per NCU-hour). Not 64 or 128: the maximum is also the bound on what a bad query
+  can cost, and only 10 queries run at once. No read replicas yet: they add concurrency, not room
+  for one big query, and each bills its own NCUs.
 - **Graph Explorer queries Neptune directly** (#36), so they bypass the `/query` audit log. Its
   access control is the ALB's IP allow-list. A standing exception to constitution article V, as is
   the temporary bastion (#67): both are operator/VPN-only, not user-facing query paths.
