@@ -176,7 +176,8 @@ below); this stack holds the job table, the queue and the worker.
 - SQS-triggered (batch size 1), runs in VPC to reach Neptune
 - **Reserved concurrency per env** (`NEPTUNE_API.query_worker_concurrency`: dev 5, prod 10) — extra jobs
   wait in SQS rather than pushing the single serverless Neptune instance to max NCU (spec 001 D-14)
-- A result over 350 KB (`limits.MAX_RESULT_BYTES`) marks the job `error` instead of failing the DynamoDB
+- Neptune's JSON is stored without its pretty-print whitespace. A result still over 350 KB
+  (`limits.MAX_RESULT_BYTES`) marks the job `error` instead of failing the DynamoDB
   write (D-16)
 - Thin wrapper: job state (running → complete/error) in DynamoDB; the Neptune call itself is
   `sagebrain_core.neptune.execute_query` from the **`sagebrain_core` Lambda layer** (`core/`,

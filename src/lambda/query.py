@@ -32,6 +32,27 @@ def _update_job(job_id: str, **fields):
 
 RESULT_TOO_LARGE = "Result exceeds 350 KB; add LIMIT or narrow the query"
 
+# Removing whitespace shrinks Neptune's JSON to no less than about half, so a result above this
+# can't fit. Parsing it anyway could exhaust the Lambda's memory.
+_MAX_COMPACTABLE_BYTES = 3 * limits.MAX_RESULT_BYTES
+
+
+def _compact(text: str) -> str:
+    """Neptune's JSON without its pretty-print whitespace (about a third of a wide result).
+
+    Text that isn't JSON, or is too large to ever fit, is returned as is.
+    """
+    if len(text.encode("utf-8")) > _MAX_COMPACTABLE_BYTES:
+        return text
+    try:
+        compact = json.dumps(
+            json.loads(text), separators=(",", ":"), ensure_ascii=False
+        )
+        compact.encode("utf-8")  # an escaped lone surrogate parses but can't be stored
+    except ValueError:  # JSONDecodeError and UnicodeEncodeError
+        return text
+    return compact
+
 
 def _execute_job(job: dict):
     """Run one admitted query job. Validation happened at submit time."""
@@ -78,7 +99,8 @@ def _execute_job(job: dict):
         raise
     # The result is stored in the job item, under DynamoDB's 400 KB item limit (spec 001 D-16).
     # Retrying returns the same result, so this fails the job, not the SQS message.
-    if len(result.text.encode("utf-8")) > limits.MAX_RESULT_BYTES:
+    text = _compact(result.text)
+    if len(text.encode("utf-8")) > limits.MAX_RESULT_BYTES:
         _update_job(
             job_id,
             status="error",
@@ -89,7 +111,7 @@ def _execute_job(job: dict):
     _update_job(
         job_id,
         status="complete",
-        results=result.text,
+        results=text,
         content_type=result.content_type,
         duration_ms=round(result.duration_ms, 2),
     )

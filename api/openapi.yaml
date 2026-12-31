@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Sage Brain API
-  version: 1.2.0
+  version: 1.2.1
   summary: Async SPARQL query and natural-language agent API over the Sage Brain knowledge graph.
   description: |
     Run read-only SPARQL queries, or ask natural-language questions, against the Sage Brain
@@ -451,7 +451,7 @@ components:
           $ref: "#/components/schemas/JobState"
         results:
           type: string
-          description: Raw Neptune response body (present when status is complete).
+          description: The SPARQL JSON result, without insignificant whitespace (present when status is complete).
         content_type:
           type: string
           description: Content type of `results` (present when status is complete).

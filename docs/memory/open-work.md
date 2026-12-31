@@ -31,7 +31,8 @@ resolves it.
 - **Status polling cost** (spec 001 plan, scaling path): each poll is billed per request; at a
   sustained ~1M requests/day a fixed-cost front door is cheaper. The request-volume alarm
   reopens spec 001 R-1. Related levers to evaluate then: API Gateway's authorizer cache (R-18).
-- **Results over 350 KB fail** (spec 001 D-16) because results live in a DynamoDB item.
+- **Results over 350 KB fail** (spec 001 D-16) because results live in a DynamoDB item. The size is
+  measured after removing Neptune's whitespace (the Sage Brain portal's RNA-seq query: 357 → 234 KB).
   Offloading them to S3 needs its own spec.
 - **Custom domain for the unified API** (spec 001 R-16): needs a certificate and DNS from IT, and
   one more client URL change. Deferred until someone needs a stable vanity URL. Before it lands,

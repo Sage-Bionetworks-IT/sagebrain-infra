@@ -41,7 +41,7 @@ reads the value from `x-sagebrain-limits`.
 | 17 | Question length | 2000 after trim | http | `/ask` submit validation |
 | 17s | (new, D-11) `X-Source` length | 64 | http | `POST /query` submit validation; the agent passes `source="agent"` in-process |
 | 18 | Job item and SQS message shapes; job TTL | TTL 86400 s | — | Unchanged, except the query message adds `user_id` (D-19; spec, Constraints) |
-| 18r | (new, D-16) stored result size; today only DynamoDB's 400 KB item limit | 350000 bytes | all | Query worker check before the write; marks the job `error`. Unit test |
+| 18r | (new, D-16) stored result size; today only DynamoDB's 400 KB item limit | 350000 bytes | all | Query worker check before the write, after removing JSON whitespace; marks the job `error`. Unit test |
 | 19 | Workers: DLQ max receive 2, visibility 90 / 360 s, agent reserved concurrency 10, timeouts 75 / 300 s | — | — | Unchanged at cutover. Raised with the 120 s Neptune limit (#112): visibility 180 / 720 s, timeouts 150 / 600 s |
 
 Rows 2 and 3 of the earlier draft (per-principal buckets, rate-limiter outage) and 1e and 20
